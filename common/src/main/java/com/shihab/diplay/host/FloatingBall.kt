@@ -47,25 +47,17 @@ internal object FloatingBall {
     private const val DOCK_THICKNESS_DP = 18
     private const val DOCK_LENGTH_DP = 42
 
-    private var root: View? = null
-    private var onTapAction: (() -> Unit)? = null
-    private var onLongPressAction: (() -> Unit)? = null
+    private var root: java.lang.ref.WeakReference<View>? = null
 
     @Suppress("UNUSED_PARAMETER")
     fun permitted(context: Context): Boolean = true
 
-    val shown: Boolean get() = root != null
+    val shown: Boolean get() = root?.get() != null
 
-    /**
-     * Adds the floating ball. [onTap] performs a Back action, [onLongPress] returns to the
-     * DiPlay shell. Main thread.
-     */
-    fun show(context: Context, onTap: () -> Unit, onLongPress: () -> Unit): Boolean {
-        // Actions can change when the front activity changes (e.g. tap=Back while CarPlay is
-        // in front); update them even when the ball is already shown.
-        onTapAction = onTap
-        onLongPressAction = onLongPress
-        if (root != null) return true
+    /** The system window owns the view. Its actions must never capture either Activity. */
+    fun show(source: Context): Boolean {
+        if (shown) return true
+        val context = source.applicationContext
         @Suppress("DEPRECATION")
         val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return false
         val metrics = context.resources.displayMetrics
@@ -233,9 +225,9 @@ internal object FloatingBall {
                         } else {
                             val held = SystemClock.uptimeMillis() - downAt
                             if (held >= ViewConfiguration.getLongPressTimeout()) {
-                                onLongPressAction?.invoke()
+                                backToDiPlay(context)
                             } else {
-                                onTapAction?.invoke()
+                                back()
                             }
                         }
                     }
@@ -245,7 +237,7 @@ internal object FloatingBall {
         }
         return try {
             windowManager.addView(ballView, params)
-            root = ballView
+            root = java.lang.ref.WeakReference<View>(ballView)
             AppLog.i(TAG, "ball shown ${params.width}x${params.height} at ${params.x},${params.y} edge=$edge")
             true
         } catch (error: RuntimeException) {
@@ -256,12 +248,8 @@ internal object FloatingBall {
 
     /** Removes the floating ball. Main thread. */
     fun hide() {
-        val view = root ?: return
+        val view = root?.get() ?: return
         root = null
-        // P1 leak兜底：onTap/onLongPress lambda 捕获 DiPlayActivity 引用，hide 后必须清空，
-        // 否则单例 FloatingBall 持有 Activity 直到下次 show() 覆盖。
-        onTapAction = null
-        onLongPressAction = null
         @Suppress("DEPRECATION")
         val windowManager = view.context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
         runCatching { windowManager?.removeViewImmediate(view) }
@@ -291,7 +279,7 @@ internal object FloatingBall {
      * service. When the service is disabled, guides the user to system accessibility settings. */
     fun back() {
         if (AssistBackService.performBack()) return
-        val context = root?.context ?: return
+        val context = root?.get()?.context ?: return
         runCatching {
             com.shihab.diplay.ui.DiPlayDialog.toast(
                 context, context.getString(R.string.floating_ball_assist_toast), true)

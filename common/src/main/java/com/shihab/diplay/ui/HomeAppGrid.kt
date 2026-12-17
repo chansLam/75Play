@@ -19,7 +19,6 @@ import android.widget.TextView
 import com.shihab.diplay.CarAppCatalog
 import com.shihab.diplay.DiPlayPreferences
 import com.shihab.diplay.OemSettingsIntents
-import com.shihab.diplay.compat.waitForMillis
 import com.shihab.diplay.host.R
 import com.shihab.diplay.ui.settings.GlassSettingsRows
 import com.shihab.diplay.ui.theme.ShellShape
@@ -59,7 +58,16 @@ internal class HomeAppGrid(
 ) {
     /** 车机软件网格；管理弹窗勾选后据此重绘。 */
     private var appGrid: AppFlow? = null
-    private var appScroll: ScrollView? = null
+    private var worker: java.util.concurrent.ExecutorService? = null
+    private var query: java.util.concurrent.Future<*>? = null
+    private var generation = 0
+    private var catalog: List<CarAppCatalog.App> = emptyList()
+    private var manageDialog: android.app.Dialog? = null
+    private var manageRequested = false
+    private val settingsFallback = HomeSettingsFallback(post = { handler.post(it) })
+
+    fun cancelSettingsLaunch() = settingsFallback.cancel()
+
     // 应用网格拖拽排序状态
     private var visibleApps: List<CarAppCatalog.App> = emptyList()
     private var dragIndex = -1
@@ -116,7 +124,12 @@ internal class HomeAppGrid(
             minimumHeight = LayoutMetrics.manageBtnMinH(ctx)
             includeFontPadding = true
             setPadding(LayoutMetrics.ghostPadH(ctx), LayoutMetrics.ghostPadV(ctx), LayoutMetrics.ghostPadH(ctx), LayoutMetrics.ghostPadV(ctx))
-            setOnClickListener { showManageDialog(ctx) }
+            setOnClickListener {
+                if (!manageRequested && manageDialog == null) {
+                    manageRequested = true
+                    reloadAppGrid()
+                }
+            }
         }
         FocusSupport.attachStrokeOverlay(manageBtn, cornerRadiusDp = ShellShape.MEDIUM)
         headRow.addView(manageBtn, LinearLayout.LayoutParams(
@@ -137,7 +150,6 @@ internal class HomeAppGrid(
             isFillViewport = false
             addView(grid, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        appScroll = scroll
         card.addView(scroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             0,
@@ -150,13 +162,48 @@ internal class HomeAppGrid(
     /** 重新枚举并按当前隐藏集合重绘右侧应用网格。 */
     private fun reloadAppGrid() {
         val grid = appGrid ?: return
-        val ctx = fragment.context ?: return
-        Thread {
-            val apps = CarAppCatalog.enumerate(ctx)
-            // Fragment 可能已在 post 前 detach（用户切页/离开），此时 renderAppGrid 里 dp()→requireContext() 会抛
-            // "not attached to a context" 闪退，故 post 回来先检查 isAdded。
-            handler.post { if (fragment.isAdded) renderAppGrid(grid, apps) }
-        }.apply { isDaemon = true }.start()
+        val context = grid.context.applicationContext
+        val request = ++generation
+        val force = manageRequested
+        val executor = worker ?: java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+            Thread(task, "home-app-catalog").apply { isDaemon = true }
+        }.also { worker = it }
+        query?.cancel(false)
+        query = executor.submit {
+            val apps = runCatching { CarAppCatalog.enumerate(context, forceRefresh = force) }
+                .getOrElse { CarAppCatalog.peek().orEmpty() }
+            handler.post {
+                if (request != generation || grid !== appGrid || !fragment.isAdded) return@post
+                catalog = apps
+                val open = manageRequested
+                manageRequested = false
+                renderAppGrid(grid, apps)
+                if (open && fragment.isResumed && !fragment.isHidden) showManageDialog(grid, apps)
+            }
+        }
+    }
+
+    fun release() {
+        cancelSettingsLaunch()
+        generation++
+        appGrid = null
+        query?.cancel(true)
+        query = null
+        worker?.shutdownNow()
+        worker = null
+        manageRequested = false
+        manageDialog?.dismiss()
+        manageDialog = null
+        handler.removeCallbacks(longPressRunnable)
+        longPressArmed = false
+        clearDropHighlight()
+        dismissDragFloat()
+        dragView = null
+        dragging = false
+        dragIndex = -1
+        hoverIndex = -1
+        visibleApps = emptyList()
+        catalog = emptyList()
     }
 
     /**
@@ -169,11 +216,10 @@ internal class HomeAppGrid(
     }
 
     private fun renderAppGrid(grid: ViewGroup, apps: List<CarAppCatalog.App>) {
-        grid.removeAllViews()
         val ctx = grid.context
-        // 隐藏项过滤 + 自定义排序（用户拖动保存的顺序优先，未排序的按原字母序）
-        visibleApps = sortApps(apps.filterNot { isHidden(it.packageName) })
+        visibleApps = DiPlayPreferences.shownApps(ctx, apps)
         if (visibleApps.isEmpty()) {
+            grid.removeAllViews()
             grid.addView(label(ctx, ctx.getString(R.string.app_launcher_no_apps), LayoutMetrics.homeMutedTextSize(ctx), GlassColors.TEXT_MUTED).apply { setPadding(0, dp(ShellSpacing.MEDIUM), 0, 0) })
             return
         }
@@ -303,7 +349,7 @@ internal class HomeAppGrid(
                 endDrag(grid, save = changed)
                 // ScrollView 抢走手势时走 CANCEL。这里只认几乎没移动的抬手。
                 if (!wasDragging && !moved) {
-                    if (armed) confirmUninstall(app) else launchApp(app)
+                    if (armed) confirmUninstall(app) else v.performClick()
                 }
                 return true
             }
@@ -393,17 +439,16 @@ internal class HomeAppGrid(
             source?.alpha = 1f
             return
         }
-        val order = visibleApps.map { it.packageName }
+        DiPlayPreferences.saveHomeAppOrder(grid.context, visibleApps.map { it.packageName })
         grid.post {
-            if (!fragment.isAdded) return@post
-            renderAppRows(grid)
-            saveOrder(order)
+            if (fragment.isAdded && appGrid === grid) renderAppRows(grid)
         }
     }
 
     private fun launchApp(app: CarAppCatalog.App) {
         val ctx = fragment.context ?: fragment.activity?.applicationContext ?: return
         if (app.packageName == "com.android.settings") {
+            if (settingsFallback.pending) return
             // 工程码 * #518200# * 优先：用户确认在 CS75 上能打开 OEM 设置。失败再走组件/OEM/root 兜底。
             runCatching {
                 ctx.sendBroadcast(
@@ -411,9 +456,12 @@ internal class HomeAppGrid(
                 )
             }
             if (launchAndroidSettings(ctx)) return
-            // 工程码拨号保底。
-            runCatching {
-                ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:*#518200#*")))
+            settingsFallback.start {
+                if (fragment.isResumed && !fragment.isHidden && appGrid != null) {
+                    runCatching {
+                        ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:*#518200#*")))
+                    }
+                }
             }
             return
         }
@@ -421,73 +469,30 @@ internal class HomeAppGrid(
         runCatching { ctx.startActivity(app.launch) }
     }
 
-    /** Open the system Settings app. Mirrors DiPlayActivity.openSystem's fallback chain: component
-     * launch (incl. OEM settings that stripped ROMs keep), then root `am start` per component. */
     private fun launchAndroidSettings(ctx: android.content.Context): Boolean {
-        // Component fallback list (same as the pre-refactor openSystem): standard + OEM settings
-        // packages that stripped head-unit ROMs (flyaudio / ww) keep when ACTION_SETTINGS is gone.
-        val components = OemSettingsIntents.candidates
-        for (component in components) {
+        for (component in OemSettingsIntents.candidates) {
             if (runCatching {
                 ctx.startActivity(
                     Intent().setComponent(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 )
             }.isSuccess) return true
         }
-        // Root: start each component as uid 0.
-        for (component in components) {
-            val ok = runCatching {
-                val p = ProcessBuilder("su", "-c", "am start -n ${component.flattenToShortString()}")
-                    .redirectErrorStream(true).start()
-                val done = p.waitForMillis(3000L)
-                val out = if (done) p.inputStream.bufferedReader().use { it.readText() } else ""
-                if (!done) p.destroy()
-                done && out.contains("Starting")
-            }.getOrDefault(false)
-            if (ok) return true
-        }
         return false
     }
 
     // ---- 应用列表：隐藏 / 排序 / 添加 ----
-    private fun hiddenSet(): Set<String> = DiPlayPreferences.homeAppHidden(fragment.requireContext())
-
-    private fun isHidden(pkg: String): Boolean = pkg in hiddenSet()
-
-    private fun setHidden(pkg: String, hidden: Boolean) {
-        val set = hiddenSet().toMutableSet()
-        if (hidden) set.add(pkg) else set.remove(pkg)
-        DiPlayPreferences.saveHomeAppHidden(fragment.requireContext(), set)
-    }
-
-    /** 自定义排序优先（用户拖动保存的顺序），未排序的按原字母序跟在后面。 */
-    private fun sortApps(apps: List<CarAppCatalog.App>): List<CarAppCatalog.App> {
-        val order = DiPlayPreferences.homeAppOrder(fragment.requireContext())
-        if (order.isEmpty()) return apps
-        val index = order.withIndex().associate { (i, pkg) -> pkg to i }
-        return apps.sortedBy { index[it.packageName] ?: Int.MAX_VALUE }
-    }
-
-    private fun saveOrder(pkgs: List<String>) {
-        DiPlayPreferences.saveHomeAppOrder(fragment.requireContext(), pkgs)
-    }
-
-    /** 右上角"管理"→ 多选管理弹窗：勾选=显示、取消=隐藏，底部系统/非系统分类复选联动。 */
-    private fun showManageDialog(ctx: android.content.Context) {
-        Thread {
-            val allApps = CarAppCatalog.enumerate(ctx, forceRefresh = true)
-            fragment.view?.post {
-                if (!fragment.isAdded) return@post
-                DiPlayDialog.showManageApps(
-                    ctx, allApps,
-                    isShown = { app -> !isHidden(app.packageName) },
-                    isSystem = { app -> CarAppCatalog.isSystemApp(ctx, app.packageName) },
-                    // 勾选即时写 prefs 并重绘网格；旧逻辑只调 refresh() 不碰 appGrid，界面看起来「没更新」。
-                    onSetShown = { app, shown -> setHidden(app.packageName, !shown); reloadAppGrid() },
-                    onDismiss = { reloadAppGrid() },
-                )
-            }
-        }.apply { isDaemon = true }.start()
+    private fun showManageDialog(grid: ViewGroup, apps: List<CarAppCatalog.App>) {
+        val ctx = grid.context
+        manageDialog = DiPlayDialog.showManageApps(
+            ctx, apps, DiPlayPreferences.homeAppHidden(ctx),
+            onHiddenChanged = { hidden ->
+                if (appGrid === grid) {
+                    DiPlayPreferences.saveHomeAppHidden(ctx, hidden)
+                    renderAppGrid(grid, catalog)
+                }
+            },
+            onDismiss = { if (appGrid === grid) manageDialog = null },
+        )
     }
 
     private fun confirmUninstall(app: CarAppCatalog.App) {

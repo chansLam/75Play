@@ -144,7 +144,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
             public SubTypeEntry(String subtype) {
                 super();
                 _value = (subtype != null ? subtype : "");
-                _key = _value.toLowerCase();
+                _key = _value.toLowerCase(java.util.Locale.ROOT);
             }
 
             /**
@@ -249,7 +249,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
          * @return <code>true</code> if this set contains the specified element
          */
         public boolean contains(String subtype) {
-            return subtype != null && this.containsKey(subtype.toLowerCase());
+            return subtype != null && this.containsKey(subtype.toLowerCase(java.util.Locale.ROOT));
         }
 
         /**
@@ -783,7 +783,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 
     ServiceInfoImpl resolveServiceInfo(String type, String name, String subtype, boolean persistent) {
         this.cleanCache();
-        String loType = type.toLowerCase();
+        String loType = type.toLowerCase(java.util.Locale.ROOT);
         this.registerServiceType(type);
         if (_serviceCollectors.putIfAbsent(loType, new ServiceCollector(type)) == null) {
             this.addServiceListener(loType, _serviceCollectors.get(loType), ListenerStatus.SYNCHRONOUS, true);
@@ -911,7 +911,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     }
 
     void handleServiceResolved(ServiceEvent event) {
-        List<ServiceListenerStatus> list = _serviceListeners.get(event.getType().toLowerCase());
+        List<ServiceListenerStatus> list = _serviceListeners.get(event.getType().toLowerCase(java.util.Locale.ROOT));
         final List<ServiceListenerStatus> listCopy;
         if ((list != null) && (!list.isEmpty())) {
             if ((event.getInfo() != null) && event.getInfo().hasData()) {
@@ -973,7 +973,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 
     private void addServiceListener(String type, ServiceListener listener, boolean synch, boolean shouldStartServiceResolver) {
         ServiceListenerStatus status = new ServiceListenerStatus(listener, synch);
-        final String loType = type.toLowerCase();
+        final String loType = type.toLowerCase(java.util.Locale.ROOT);
         List<ServiceListenerStatus> list = _serviceListeners.get(loType);
         if (list == null) {
             if (_serviceListeners.putIfAbsent(loType, new LinkedList<>()) == null) {
@@ -1020,7 +1020,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
      */
     @Override
     public void removeServiceListener(String type, ServiceListener listener) {
-        String loType = type.toLowerCase();
+        String loType = type.toLowerCase(java.util.Locale.ROOT);
         List<ServiceListenerStatus> list = _serviceListeners.get(loType);
         if (list != null) {
             synchronized (list) {
@@ -1131,7 +1131,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
         String subtype = map.get(Fields.Subtype);
 
         final String name = (!application.isEmpty() ? "_" + application + "." : "") + (!protocol.isEmpty() ? "_" + protocol + "." : "") + domain + ".";
-        final String loname = name.toLowerCase();
+        final String loname = name.toLowerCase(java.util.Locale.ROOT);
         logger.debug("{} registering service type: {} as: {}{}{}",
             this.getName(),
             type,
@@ -1139,7 +1139,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
             (!subtype.isEmpty() ? " subtype: " : ""),
             (!subtype.isEmpty() ? subtype : "")
         );
-        if (!_serviceTypes.containsKey(loname) && !application.equalsIgnoreCase("dns-sd") && !domain.toLowerCase().endsWith("in-addr.arpa") && !domain.toLowerCase().endsWith("ip6.arpa")) {
+        if (!_serviceTypes.containsKey(loname) && !application.equalsIgnoreCase("dns-sd") && !domain.toLowerCase(java.util.Locale.ROOT).endsWith("in-addr.arpa") && !domain.toLowerCase(java.util.Locale.ROOT).endsWith("ip6.arpa")) {
             typeAdded = _serviceTypes.putIfAbsent(loname, new ServiceTypeEntry(name)) == null;
             if (typeAdded) {
                 final ServiceTypeListenerStatus[] list = _typeListeners.toArray(new ServiceTypeListenerStatus[0]);
@@ -1252,7 +1252,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
         // report existing matched records
 
         if (question != null) {
-            for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(question.getName().toLowerCase())) {
+            for (DNSEntry dnsEntry : this.getCache().getDNSEntryList(question.getName().toLowerCase(java.util.Locale.ROOT))) {
                 if (question.answeredBy(dnsEntry) && !dnsEntry.isExpired(now)) {
                     listener.updateRecord(this.getCache(), now, dnsEntry);
                 }
@@ -1277,7 +1277,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
      *            Service Type
      */
     public void renewServiceCollector(String type) {
-        if (_serviceCollectors.containsKey(type.toLowerCase())) {
+        if (_serviceCollectors.containsKey(type.toLowerCase(java.util.Locale.ROOT))) {
             // Create/start ServiceResolver
             this.startServiceResolver(type);
         }
@@ -1324,7 +1324,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                 }
             }
 
-            List<ServiceListenerStatus> list = _serviceListeners.get(event.getType().toLowerCase());
+            List<ServiceListenerStatus> list = _serviceListeners.get(event.getType().toLowerCase(java.util.Locale.ROOT));
             final List<ServiceListenerStatus> serviceListenerList;
             if (list != null) {
                 synchronized (list) {
@@ -1938,7 +1938,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                     this.getCache().removeDNSEntry(record);
                 } else if (record.isStaleAndShouldBeRefreshed(now)) {
                     record.incrementRefreshPercentage();
-                    String type = record.getServiceInfo().getType().toLowerCase();
+                    String type = record.getServiceInfo().getType().toLowerCase(java.util.Locale.ROOT);
                     // only query every service type once per refresh
                     if (staleServiceTypesForRefresh.add(type)) {
                         // we should query for the record we care about i.e. those in the service collectors
@@ -2081,7 +2081,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
         // instance for each service type which increases network traffic a
         // little.
 
-        String loType = type.toLowerCase();
+        String loType = type.toLowerCase(java.util.Locale.ROOT);
 
         boolean newCollectorCreated;
         if (this.isCanceling() || this.isCanceled()) {
@@ -2117,7 +2117,7 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     public Map<String, ServiceInfo[]> listBySubtype(String type, long timeout) {
         Map<String, List<ServiceInfo>> map = new HashMap<>(5);
         for (ServiceInfo info : this.list(type, timeout)) {
-            String subtype = info.getSubtype().toLowerCase();
+            String subtype = info.getSubtype().toLowerCase(java.util.Locale.ROOT);
             if (!map.containsKey(subtype)) {
                 map.put(subtype, new ArrayList<>(10));
             }
@@ -2302,8 +2302,8 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
     }
 
     static String toUnqualifiedName(String type, String qualifiedName) {
-        String loType = type.toLowerCase();
-        String loQualifiedName = qualifiedName.toLowerCase();
+        String loType = type.toLowerCase(java.util.Locale.ROOT);
+        String loQualifiedName = qualifiedName.toLowerCase(java.util.Locale.ROOT);
         if (loQualifiedName.endsWith(loType) && !(loQualifiedName.equals(loType))) {
             return qualifiedName.substring(0, qualifiedName.length() - type.length() - 1);
         }

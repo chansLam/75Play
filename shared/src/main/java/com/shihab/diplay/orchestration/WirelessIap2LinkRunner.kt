@@ -34,6 +34,7 @@ internal object WirelessIap2LinkRunner {
      *
      * @return true when the caller should return from its wireless run (the original non-local returns).
      */
+    @android.annotation.SuppressLint("MissingPermission") // KitKat grants the manifest permissions at install time.
     fun runBluetoothRfcommBootstrap(
         generation: Int,
         device: BluetoothDevice,

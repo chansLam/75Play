@@ -12,9 +12,11 @@ import org.junit.Test
 class CarPlayGlanceTest {
     private fun frame(id: Int, block: Iap2BodyBuilder.() -> Unit) = Iap2Messages.buildRaw(id, block)
 
+    private var subscription: java.io.Closeable? = null
+
     @Before
     fun reset() {
-        CarPlayGlance.listener = null
+        subscription?.close()
         CarPlayGlance.setConnected(true)
         CarPlayGlance.setConnected(false)
     }
@@ -22,10 +24,30 @@ class CarPlayGlanceTest {
     @After
     fun clear() = reset()
 
+    @Test fun widgetAndClusterReceiveUpdatesAndCanDetachIndependently() {
+        val widget = mutableListOf<Boolean>()
+        val cluster = mutableListOf<Boolean>()
+        val first = CarPlayGlance.subscribe { widget.add(it.connected) }
+        val broken = CarPlayGlance.subscribe { error("one receiver failed") }
+        val second = CarPlayGlance.subscribe { cluster.add(it.connected) }
+        try {
+            CarPlayGlance.setConnected(true)
+            first.close()
+            first.close()
+            CarPlayGlance.setConnected(false)
+            assertEquals(listOf(true), widget)
+            assertEquals(listOf(true, false), cluster)
+        } finally {
+            first.close()
+            broken.close()
+            second.close()
+        }
+    }
+
     @Test
     fun followsTheNextTurnAndTheSong() {
         val seen = mutableListOf<CarPlayGlance.Snapshot>()
-        CarPlayGlance.listener = { seen += it }
+        subscription = CarPlayGlance.subscribe { seen += it }
         CarPlayGlance.setConnected(true)
 
         // Maneuver 7 is a right turn onto Main Street; the route update makes it the next one.
@@ -70,7 +92,7 @@ class CarPlayGlanceTest {
             CarPlayGlance.onFrame(frame(0x5201) { u8(1, 1); u16List(0x0d, listOf(1)) })
             assertEquals(2, CarPlayGlance.snapshot().maneuverType)
             val seen = mutableListOf<CarPlayGlance.Snapshot>()
-            CarPlayGlance.listener = { seen += it }
+            subscription = CarPlayGlance.subscribe { seen += it }
             advance(30_000_000_000L)
             assertNull(CarPlayGlance.snapshot().maneuverType)
             assertNull(seen.single().maneuverType)
@@ -120,7 +142,7 @@ class CarPlayGlanceTest {
         CarPlayGlance.setConnected(true)
         val before = CarPlayGlance.snapshot()
         var calls = 0
-        CarPlayGlance.listener = { calls++ }
+        subscription = CarPlayGlance.subscribe { calls++ }
 
         CarPlayGlance.onFrame(frame(0x4E09) { u8(1, 1) })
 

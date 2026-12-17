@@ -15,6 +15,7 @@ import android.widget.RemoteViews
 import com.shihab.diplay.glance.CarPlayGlance
 import com.shihab.diplay.host.R
 import java.util.Date
+import java.io.Closeable
 
 /**
  * A home-screen widget with CarPlay's next turn (arrow, distance, road), arrival and the
@@ -22,6 +23,10 @@ import java.util.Date
  * accepts only its listed widgets. A widget cannot show video, so there is no live map here.
  */
 class NavigationWidget : AppWidgetProvider() {
+    override fun onDisabled(context: Context) {
+        NavigationWidgetUpdater.detach()
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         NavigationWidgetUpdater.attach(context)
         manager.updateAppWidget(ids, NavigationWidgetUpdater.views(context, CarPlayGlance.snapshot()))
@@ -32,36 +37,48 @@ class NavigationWidget : AppWidgetProvider() {
 internal object NavigationWidgetUpdater {
     private const val MIN_INTERVAL_MILLIS = 1_000L
 
-    private val worker = Handler(HandlerThread("diplay-widget").apply { isDaemon = true; start() }.looper)
-    @Volatile private var context: Context? = null
-    private var lastRender = 0L // worker thread
-    private var pending = false // worker thread
-    private val render = Runnable {
-        pending = false
-        lastRender = SystemClock.elapsedRealtime()
-        val app = context ?: return@Runnable
+    private var updates: Closeable? = null
+
+    @Synchronized fun attach(context: Context) {
+        if (updates != null) return
+        val app = context.applicationContext
         val manager = AppWidgetManager.getInstance(app)
-        val ids = runCatching { manager.getAppWidgetIds(ComponentName(app, NavigationWidget::class.java)) }.getOrNull()
-        if (ids == null || ids.isEmpty()) return@Runnable
-        val glance = CarPlayGlance.snapshot()
-        runCatching { manager.updateAppWidget(ids, views(app, glance)) }
-        // Route state has expiry deadlines. Keep checking while an instruction is visible,
-        // including when the iPhone stops sending updates without ending the session.
-        if (glance.connected && glance.maneuverType != null) schedule()
+        val provider = ComponentName(app, NavigationWidget::class.java)
+        if (runCatching { manager.getAppWidgetIds(provider).isEmpty() }.getOrDefault(true)) return
+        val thread = HandlerThread("diplay-widget").apply { isDaemon = true; start() }
+        val worker = Handler(thread.looper)
+        var pending = true
+        var lastRender = 0L
+        val render = object : Runnable {
+            override fun run() {
+                pending = false
+                lastRender = SystemClock.elapsedRealtime()
+                val ids = runCatching { manager.getAppWidgetIds(provider) }.getOrNull() ?: return
+                if (ids.isEmpty()) return
+                val glance = CarPlayGlance.snapshot()
+                runCatching { manager.updateAppWidget(ids, views(app, glance)) }
+                if (glance.connected && glance.maneuverType != null) schedule()
+            }
+
+            fun schedule() {
+                if (pending) return
+                pending = true
+                val wait = (lastRender + MIN_INTERVAL_MILLIS - SystemClock.elapsedRealtime()).coerceAtLeast(0)
+                worker.postDelayed(this, wait)
+            }
+        }
+        val subscription = CarPlayGlance.subscribe { worker.post { render.schedule() } }
+        updates = Closeable {
+            subscription.close()
+            worker.removeCallbacksAndMessages(null)
+            thread.quit()
+        }
+        worker.post(render)
     }
 
-    fun attach(appContext: Context) {
-        if (context != null) return
-        context = appContext.applicationContext
-        CarPlayGlance.listener = { worker.post(::schedule) }
-        worker.post(::schedule)
-    }
-
-    private fun schedule() {
-        if (pending) return
-        pending = true
-        val wait = (lastRender + MIN_INTERVAL_MILLIS - SystemClock.elapsedRealtime()).coerceAtLeast(0)
-        worker.postDelayed(render, wait)
+    @Synchronized fun detach() {
+        updates?.close()
+        updates = null
     }
 
     fun views(context: Context, glance: CarPlayGlance.Snapshot): RemoteViews {

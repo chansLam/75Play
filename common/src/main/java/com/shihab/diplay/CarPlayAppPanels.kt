@@ -227,21 +227,8 @@ object CarPlayAppPanels {
         return overlay
     }
 
-    /**
-     * Order shown apps by [LauncherPrefs.shownOrder]. When the user has never edited the
-     * list (order == null) every app is shown; once configured, only the saved packages are
-     * shown, in their saved order.
-     */
-    fun shownApps(context: Context, apps: List<CarAppCatalog.App>): List<CarAppCatalog.App> {
-        // 与主页应用列表共用同一份持久化（home_app_list）：先过滤隐藏，再按用户自定义顺序排序，
-        // 保证 CarPlay 显示的和主页完全一致。
-        val hidden = DiPlayPreferences.homeAppHidden(context)
-        val shown = apps.filterNot { it.packageName in hidden }
-        val order = DiPlayPreferences.homeAppOrder(context)
-        if (order.isEmpty()) return shown
-        val index = order.withIndex().associate { (i, pkg) -> pkg to i }
-        return shown.sortedBy { index[it.packageName] ?: Int.MAX_VALUE }
-    }
+    fun shownApps(context: Context, apps: List<CarAppCatalog.App>): List<CarAppCatalog.App> =
+        DiPlayPreferences.shownApps(context, apps)
 
     /** "Edit" screen for the launcher: check which apps to show + drag to reorder. */
     fun buildAppsManagePopup(
@@ -347,7 +334,7 @@ object CarPlayAppPanels {
             )
         } else {
             val systemPackages = ordered
-                .filter { CarAppCatalog.isSystemApp(context, it.packageName) }
+                .filter { it.isSystem }
                 .map { it.packageName }
                 .toSet()
             val userPackages = ordered.map { it.packageName }.filter { it !in systemPackages }.toSet()

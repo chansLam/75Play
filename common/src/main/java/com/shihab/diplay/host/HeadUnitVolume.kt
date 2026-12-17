@@ -57,11 +57,10 @@ object HeadUnitVolume {
     )
 
     private var binder: IBinder? = null
-    private var debugContext: Context? = null
+    @Volatile private var application: android.app.Application? = null
 
-    /** Binds a diagnostic context used to surface live results on screen (debug builds). */
-    fun attachDebug(ctx: Context?) {
-        debugContext = ctx
+    fun attach(context: Context) {
+        application = context.applicationContext as? android.app.Application
     }
 
     private fun diag(msg: String) {
@@ -121,7 +120,7 @@ object HeadUnitVolume {
 
     /** Logs before->after volume for each stream and flags the one the firmware actually changed. */
     private fun logStreamVolumeDelta(code: Int, before: IntArray) {
-        val ctx = debugContext
+        val ctx = application
         val am = audioManager() ?: return
         val parts = ArrayList<String>()
         for (i in DIAG_STREAMS.indices) {
@@ -141,7 +140,7 @@ object HeadUnitVolume {
     }
 
     private fun audioManager(): AudioManager? =
-        debugContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        application?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     /** Reflects hidden AudioSystem.isStreamActive(stream, inPastMs); null if unavailable. */
     private fun isStreamActive(stream: Int, inPastMs: Int = 0): Boolean? = try {
@@ -255,7 +254,7 @@ object HeadUnitVolume {
         // Renderer can use any legacy stream in 1..20; detect the channels the user actually
         // configured. Otherwise a call on stream 10 looks like navigation and volume keys edit
         // the wrong channel.
-        val ctx = debugContext
+        val ctx = application
         val mediaStream = (ctx?.let(AirPlayPersistence::loadMediaAudioChannel) ?: AudioManager.STREAM_MUSIC)
             .takeIf { it != 0 } ?: AudioManager.STREAM_MUSIC
         val navigationStream = (ctx?.let(AirPlayPersistence::loadNavigationAudioChannel) ?: HEAD_UNIT_NAVIGATION_STREAM)
@@ -274,7 +273,7 @@ object HeadUnitVolume {
 
     /** 导航：复刻固件 setNaviVol，调导航声道并用广播让 WTVolumePanel 走导航分支。 */
     private fun stepNavigationVolume(stream: Int, direction: Int, label: String) {
-        val ctx = debugContext
+        val ctx = application
         val am = audioManager()
         if (ctx == null || am == null) {
             AppLog.w(TAG, "$label nav skipped: context/audio unavailable")

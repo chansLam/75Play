@@ -1,7 +1,6 @@
 package com.shihab.diplay.network
 
 import android.content.Context
-import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
@@ -242,7 +241,7 @@ internal class LegacyWifiP2pGroupManager(
     }
 
     private fun checkPrerequisites() {
-        val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val wifi = appContext.applicationWifiManager()
         if (wifi?.isWifiEnabled == false) {
             throw IOException("Turn on Wi-Fi in the head unit settings before using Wi-Fi Direct")
         }

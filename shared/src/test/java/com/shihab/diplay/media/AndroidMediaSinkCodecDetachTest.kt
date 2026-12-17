@@ -1,15 +1,13 @@
 package com.shihab.diplay.media
 
-import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaCrypto
 import android.media.MediaFormat
-import android.os.Handler
-import android.os.Looper
 import android.view.Surface
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -37,6 +35,8 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
 class AndroidMediaSinkCodecDetachTest {
+    @get:Rule val testSurfaces = TestSurfaces()
+
     private val sps = byteArrayOf(0x67, 0x42, 0xC0.toByte(), 0x1E)
     private val pps = byteArrayOf(0x68, 0xCE.toByte())
     // AVCDecoderConfigurationRecord with one SPS and one PPS.
@@ -104,40 +104,58 @@ class AndroidMediaSinkCodecDetachTest {
         Thread.setDefaultUncaughtExceptionHandler(previousHandler)
     }
 
-    @Test fun smoothVideoParksTheMainDecoderOnAConsumerDrainedOffTheMainThread() {
-        val a = newSurface()
-        val sink = configuredSink(a)
-        val codecBefore = mediaCodecOf(mainDecoder(sink))
-
-        val detach = sink.beginSurfaceDetach(a, parkMain = true)
-        assertTrue(detach.await())
-
-        assertEquals(DetachOutcome.PARKED, detach.requests.single().outcome)
-        val decoder = mainDecoder(sink)
-        val parking = parkingOf(decoder)
-        assertNotNull("the parked decoder owns an offscreen consumer", parking)
-        parking!!
-        assertNotSame(Looper.getMainLooper(), parking.listenerLooper)
-        assertSame(parking.listenerLooper, readerListenerLooper(parking))
-        assertSame("the codec now renders to the consumer", parking.surface, decoder.field<Surface?>("outputSurface"))
-        assertSame("parking keeps the codec and its state", codecBefore, mediaCodecOf(decoder))
-        assertEquals(listOf<Surface?>(a), codec.configuredSurfaces.toList())
+    @Test fun mirrorWorkerBlocksReleaseUntilItsCodecExits() {
+        val sink = AndroidMediaSink(surface = null)
+        sinks += sink
+        sink.setMirrorSurface(110, "mirror", newSurface())
+        sink.onVideoConfig(110, avcC)
+        codec.blockNext()
+        sink.onVideoFrame(110, idr)
+        assertTrue(codec.entered.await(5, TimeUnit.SECONDS))
+        val released = CountDownLatch(1)
+        try {
+            sink.close()
+            sink.whenVideoReleased { released.countDown() }
+            assertFalse(sink.awaitVideoReleased(50))
+            assertEquals(1L, released.count)
+        } finally {
+            codec.release()
+        }
+        assertTrue(released.await(5, TimeUnit.SECONDS))
+        assertTrue(sink.awaitVideoReleased(5000))
     }
 
-    @Test fun theParkingConsumerDrainsWhileTheMainThreadIsBlocked() {
-        val a = newSurface()
-        val sink = configuredSink(a)
-        assertTrue(sink.beginSurfaceDetach(a, parkMain = true).await())
-        val parking = checkNotNull(parkingOf(mainDecoder(sink)))
+    @Test fun detachedMirrorSurfaceCannotBeReusedByTheNextFrame() {
+        val sink = AndroidMediaSink(surface = null)
+        sinks += sink
+        val mirror = newSurface()
+        sink.setMirrorSurface(110, "mirror", mirror)
+        sink.onVideoConfig(110, avcC)
+        assertTrue(sink.beginSurfaceDetach(mirror, false).await())
+        sink.onVideoFrame(110, idr)
+        assertTrue(sink.field<Map<*, *>>("mirrorDecoders").isEmpty())
+        assertTrue(sink.field<Map<*, *>>("mirrorSurfaces").isEmpty())
+    }
 
-        // The test thread is Robolectric's main thread: while it blocks here, as a SurfaceHolder destroy
-        // callback does during a handoff, work for the consumer must still run.
-        val consumerRan = CountDownLatch(1)
-        val readerRan = CountDownLatch(1)
-        Handler(parking.listenerLooper).post { consumerRan.countDown() }
-        Handler(readerListenerLooper(parking)).post { readerRan.countDown() }
-        assertTrue(consumerRan.await(5, TimeUnit.SECONDS))
-        assertTrue(readerRan.await(5, TimeUnit.SECONDS))
+    @Test fun kitkatReleasesTheCodecEvenWhenParkingWasRequested() {
+        val surface = newSurface()
+        val sink = configuredSink(surface)
+        val decoder = mainDecoder(sink)
+        assertNotNull(mediaCodecOf(decoder))
+        val detach = sink.beginSurfaceDetach(surface, parkMain = true)
+        assertTrue(detach.await())
+        assertEquals(DetachOutcome.RELEASED, detach.requests.single().outcome)
+        assertNull(mediaCodecOf(decoder))
+        assertNull(decoder.field<Surface?>("outputSurface"))
+    }
+
+    @Test fun repeatedDetachDoesNotReleaseTheSameSurfaceTwice() {
+        val surface = newSurface()
+        val sink = configuredSink(surface)
+        assertTrue(sink.beginSurfaceDetach(surface, parkMain = true).await())
+        val again = sink.beginSurfaceDetach(surface, parkMain = true)
+        assertTrue(again.await())
+        assertEquals(DetachOutcome.NOT_RENDERING, again.requests.single().outcome)
     }
 
     @Test fun aNewHostsSurfaceQueuedBeforeTheDetachLeavesNothingToDetach() {
@@ -158,10 +176,10 @@ class AndroidMediaSinkCodecDetachTest {
         assertEquals(DetachOutcome.NOT_RENDERING, detach.requests.single().outcome)
         val decoder = mainDecoder(sink)
         assertSame(b, decoder.field<Surface?>("outputSurface"))
-        assertNull("nothing was parked", parkingOf(decoder))
+        assertNotNull(mediaCodecOf(decoder))
     }
 
-    @Test fun aDecoderParkedFirstMovesToTheNewHostsSurfaceWithItsCodec() {
+    @Test fun newHostRecreatesCodecAndIgnoresLateDetach() {
         val a = newSurface()
         val b = newSurface()
         val sink = configuredSink(a)
@@ -170,14 +188,14 @@ class AndroidMediaSinkCodecDetachTest {
 
         val first = sink.beginSurfaceDetach(a, parkMain = true)
         assertTrue(first.await())
-        assertEquals(DetachOutcome.PARKED, first.requests.single().outcome)
-        val parking = checkNotNull(parkingOf(decoder))
+        assertEquals(DetachOutcome.RELEASED, first.requests.single().outcome)
+        assertNull(mediaCodecOf(decoder))
 
         sink.setSurface(110, b)
         assertTrue(barrier(sink))
         assertSame(b, decoder.field<Surface?>("outputSurface"))
-        assertSame("moving back keeps the codec", codecBefore, mediaCodecOf(decoder))
-        assertEquals(listOf<Surface?>(a), codec.configuredSurfaces.toList())
+        assertNotSame(codecBefore, mediaCodecOf(decoder))
+        assertEquals(listOf<Surface?>(a, b), codec.configuredSurfaces.toList())
 
         // A detaches again (late) but the codec renders to B now.
         val stale = sink.beginSurfaceDetach(a, parkMain = true)
@@ -186,9 +204,8 @@ class AndroidMediaSinkCodecDetachTest {
 
         val second = sink.beginSurfaceDetach(b, parkMain = true)
         assertTrue(second.await())
-        assertEquals(DetachOutcome.PARKED, second.requests.single().outcome)
-        assertSame("the decoder reuses its consumer", parking, parkingOf(decoder))
-        assertSame(codecBefore, mediaCodecOf(decoder))
+        assertEquals(DetachOutcome.RELEASED, second.requests.single().outcome)
+        assertNull(mediaCodecOf(decoder))
     }
 
     @Test fun aDetachWaitsForAWorkerBusyInsideTheCodecEvenWhenInterrupted() {
@@ -210,7 +227,7 @@ class AndroidMediaSinkCodecDetachTest {
         assertTrue(System.nanoTime() - released < 2_000_000_000L)
         assertEquals(true, waiter.result.get())
         assertEquals("the interrupt is restored", true, waiter.interruptedAfter.get())
-        assertEquals(DetachOutcome.PARKED, detach.requests.single().outcome)
+        assertEquals(DetachOutcome.RELEASED, detach.requests.single().outcome)
     }
 
     @Test fun anUnconfirmedDetachRetiresTheDecoderAndTheNextFrameStartsAFreshOneOnNoSurface() {
@@ -432,7 +449,7 @@ class AndroidMediaSinkCodecDetachTest {
 
     // --- helpers ---
 
-    private fun newSurface() = Surface(SurfaceTexture(0))
+    private fun newSurface() = testSurfaces.create()
 
     /** A smooth-video sink, as the host makes it: no default surface, the main stream configured on [surface]. */
     private fun configuredSink(surface: Surface): AndroidMediaSink {
@@ -526,14 +543,6 @@ class AndroidMediaSinkCodecDetachTest {
     private fun mainDecoder(sink: AndroidMediaSink): Any = checkNotNull(decoders(sink)[110]) { "no main decoder" }
 
     private fun mediaCodecOf(decoder: Any): MediaCodec? = decoder.field("decoder")
-
-    private fun parkingOf(decoder: Any): ParkingOutput? = decoder.field("parking")
-
-    /** The looper the ImageReader dispatches image-available callbacks on. */
-    private fun readerListenerLooper(parking: ParkingOutput): Looper {
-        val reader = parking.field<android.media.ImageReader>("reader")
-        return reader.field<Handler>("mListenerHandler").looper
-    }
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> Any.field(name: String): T {

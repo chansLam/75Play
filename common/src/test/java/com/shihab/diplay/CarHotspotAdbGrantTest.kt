@@ -1,7 +1,6 @@
 package com.shihab.diplay
 
-import android.content.Context
-import android.provider.Settings
+import android.Manifest
 import com.shihab.diplay.adb.LocalAdb
 import java.io.DataInputStream
 import java.io.InputStream
@@ -21,19 +20,17 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
-import org.robolectric.shadows.ShadowSettings
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], manifest = Config.NONE, shadows = [CarHotspotAdbGrantTest.WritePermission::class])
+@Config(sdk = [29], manifest = Config.NONE)
 class CarHotspotAdbGrantTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val key = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
 
     @Before fun reset() {
         WritePermission.allowed = false
-        ShadowSettings.setCanDrawOverlays(false)
+        shadowOf(context).denyPermissions(Manifest.permission.SYSTEM_ALERT_WINDOW)
     }
 
     @Test fun unapprovedProbeDoesNotOfferTheKeyOrRunShellCommands() {
@@ -74,7 +71,7 @@ class CarHotspotAdbGrantTest {
     }
 
     @Test fun bootPermissionIsASeparateExplicitGrant() {
-        FakeAdbd(onCommand = { ShadowSettings.setCanDrawOverlays(true) }).use { server ->
+        FakeAdbd(onCommand = { shadowOf(context).grantPermissions(Manifest.permission.SYSTEM_ALERT_WINDOW) }).use { server ->
             CarHotspotSetup.grant(context, listOf(CarHotspotSetup.Permission.BOOT_LAUNCH), server.client())
             server.await()
             assertEquals(listOf("appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow"), server.commands)
@@ -126,7 +123,7 @@ class CarHotspotAdbGrantTest {
     @Test fun bothPermissionsUseTheSameApprovedConnection() {
         FakeAdbd(knownKey = false, onCommand = { command ->
             if ("WRITE_SETTINGS" in command) WritePermission.allowed = true
-            if ("SYSTEM_ALERT_WINDOW" in command) ShadowSettings.setCanDrawOverlays(true)
+            if ("SYSTEM_ALERT_WINDOW" in command) shadowOf(context).grantPermissions(Manifest.permission.SYSTEM_ALERT_WINDOW)
         }).use { server ->
             assertEquals(LocalAdb.Access.READY, CarHotspotSetup.grant(context,
                 CarHotspotSetup.Permission.entries, server.client()))
@@ -144,12 +141,14 @@ class CarHotspotAdbGrantTest {
         }
     }
 
-    @Implements(Settings.System::class)
-    class WritePermission {
-        companion object {
-            @Volatile var allowed = false
-            @JvmStatic @Implementation fun canWrite(context: Context): Boolean = allowed
-        }
+    object WritePermission {
+        var allowed: Boolean
+            get() = CarHotspotSetup.Permission.HOTSPOT.granted(RuntimeEnvironment.getApplication())
+            set(value) {
+                val app = shadowOf(RuntimeEnvironment.getApplication())
+                if (value) app.grantPermissions(Manifest.permission.WRITE_SETTINGS)
+                else app.denyPermissions(Manifest.permission.WRITE_SETTINGS)
+            }
     }
 
     private inner class FakeAdbd(

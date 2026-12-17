@@ -1,6 +1,9 @@
 package com.shihab.diplay.glance
 
 import com.shihab.diplay.iap2.wire.Iap2Frame
+import com.shihab.diplay.util.AppLog
+import java.io.Closeable
+import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * What CarPlay is doing, at a glance, for widgets and other screens outside CarPlay: the next
@@ -28,13 +31,29 @@ object CarPlayGlance {
     private var connected = false
     private var last = Snapshot()
 
-    /** Called with each new snapshot, on the thread that changed it. */
-    @Volatile var listener: ((Snapshot) -> Unit)? = null
+    private val observers = CopyOnWriteArrayList<(Snapshot) -> Unit>()
+
+    /** Each consumer owns its subscription. Callbacks run outside the route-state lock. */
+    fun subscribe(listener: (Snapshot) -> Unit): Closeable {
+        val observer: (Snapshot) -> Unit = { listener(it) }
+        observers.add(observer)
+        return Closeable { observers.remove(observer) }
+    }
+
+    private fun notifyObservers(snapshot: Snapshot) {
+        for (observer in observers) {
+            try {
+                observer(snapshot)
+            } catch (error: Exception) {
+                AppLog.w("CarPlayGlance", "Snapshot observer failed", error)
+            }
+        }
+    }
 
     /** Refresh time-dependent guidance even when no new metadata frame has arrived. */
     fun snapshot(): Snapshot {
         val (changed, current) = synchronized(this) { publishLocked() to last }
-        changed?.let { listener?.invoke(it) }
+        changed?.let(::notifyObservers)
         return current
     }
 
@@ -48,7 +67,7 @@ object CarPlayGlance {
             }
             publishLocked()
         }
-        changed?.let { listener?.invoke(it) }
+        changed?.let(::notifyObservers)
     }
 
     fun setConnected(next: Boolean) {
@@ -61,7 +80,7 @@ object CarPlayGlance {
             }
             publishLocked()
         }
-        changed?.let { listener?.invoke(it) }
+        changed?.let(::notifyObservers)
     }
 
     private fun publishLocked(): Snapshot? {

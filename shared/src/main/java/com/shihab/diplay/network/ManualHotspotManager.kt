@@ -3,10 +3,7 @@ package com.shihab.diplay.network
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.wifi.WifiConfiguration
-import android.net.wifi.WifiManager
-import android.os.Build
 import android.os.Looper
-import com.shihab.diplay.compat.realSdkInt
 import com.shihab.diplay.model.ManualHotspotBand
 import com.shihab.diplay.model.ManualHotspotSecurity
 import com.shihab.diplay.model.Iap2WirelessSecurity
@@ -41,7 +38,7 @@ class ManualHotspotManager(
     private var lastSampleLog = emptyList<String>()
     @Suppress("DEPRECATION")
     private val wifiManager =
-        appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        appContext.applicationWifiManager()
             ?: throw IllegalStateException("WifiManager is unavailable")
     private val expectedSsid = ssid
     private val passphrase = passphrase
@@ -74,7 +71,7 @@ class ManualHotspotManager(
         }
         require(timeoutMillis > 0) { "timeoutMillis must be positive" }
 
-        val apConfiguration = readApConfiguration()
+        val apConfiguration = readLegacyApConfiguration()
         // Vendors often leave the stock SoftAP SSID while DiPlay still has a saved name.
         // Prefer the live AP name for iAP2 so the iPhone joins what is actually on-air;
         // do not abort the session over a name mismatch alone.
@@ -110,20 +107,13 @@ class ManualHotspotManager(
             runCatching { network?.hardwareAddress?.toMacAddressString() }.getOrNull()
                 ?.takeUnless { it == "02:00:00:00:00:00" || it == "00:00:00:00:00:00" }
                 ?: HotspotInterfaceBssid.read(selected.name))
-        val connectionFrequency = frequencyFromConnectionInfo(advertisedSsid)
-        val scanFrequency = frequencyFromScanResult(localInterface, advertisedSsid)
         val channel = observedManualHotspotChannel(
             apChannel = apConfiguration?.channel ?: 0,
-            connectionFrequencyMHz = connectionFrequency,
-            scanFrequencyMHz = scanFrequency,
+            connectionFrequencyMHz = null,
+            scanFrequencyMHz = null,
             apFrequencyMHz = apConfiguration?.frequencyMHz,
         )
-        val frequencyMHz = when {
-            apConfiguration?.frequencyMHz != null -> apConfiguration.frequencyMHz
-            connectionFrequency != null -> connectionFrequency
-            scanFrequency != null -> scanFrequency
-            else -> null
-        }
+        val frequencyMHz = apConfiguration?.frequencyMHz
         val security = apConfiguration?.security ?: expectedSecurity
         // Keep the existing IPv4-first endpoint selection and also publish the selected AP's
         // scoped IPv6 address, using the same dual-stack policy as existing Wi-Fi connections.
@@ -242,54 +232,6 @@ class ManualHotspotManager(
         }
     }
 
-    private fun frequencyFromConnectionInfo(activeSsid: String): Int? {
-        if (realSdkInt() < 21) return null
-        val connectionInfo = try {
-            wifiManager.connectionInfo
-        } catch (_: SecurityException) {
-            null
-        } ?: return null
-        val connected = unquote(connectionInfo.ssid)
-        if (connected != activeSsid && connected != expectedSsid) return null
-        return connectionInfo.frequency.takeIf { it > 0 }
-    }
-
-    private fun frequencyFromScanResult(localInterface: LocalHotspotInterface, activeSsid: String): Int? {
-        // KitKat SoftAP rarely needs scanResults; reading them can trigger radio work on i.MX6.
-        if (realSdkInt() < 21) return null
-        val localBssid = localInterface.hardwareAddress ?: return null
-        val scanResults = try {
-            wifiManager.scanResults
-        } catch (_: SecurityException) {
-            return null
-        }
-        return scanResults.firstOrNull { result ->
-            (result.SSID == activeSsid || result.SSID == expectedSsid) &&
-                result.BSSID.equals(localBssid, ignoreCase = true) &&
-                result.frequency > 0
-        }?.frequency
-    }
-
-    @SuppressLint("PrivateApi")
-    private fun readApConfiguration(): ManualApConfiguration? =
-        readSoftApConfiguration() ?: readLegacyApConfiguration()
-
-    private fun readSoftApConfiguration(): ManualApConfiguration? {
-        if (Build.VERSION.SDK_INT < 30) return null
-        val snapshot = runCatching {
-            Class.forName("com.shihab.diplay.network.PlatformSoftApReader")
-                .getMethod("read", WifiManager::class.java)
-                .invoke(null, wifiManager) as? SoftApSnapshot
-        }.getOrNull() ?: return null
-        return ManualApConfiguration(
-            ssid = snapshot.ssid,
-            band = snapshot.band,
-            channel = snapshot.channel,
-            frequencyMHz = wifiChannelToFrequencyMhz(snapshot.channel, snapshot.band),
-            security = snapshot.security,
-        )
-    }
-
     @SuppressLint("PrivateApi")
     private fun readLegacyApConfiguration(): ManualApConfiguration? {
         return try {
@@ -321,15 +263,10 @@ class ManualHotspotManager(
         configuration: WifiConfiguration,
     ): Iap2WirelessSecurity {
         val keyManagement = configuration.allowedKeyManagement ?: return Iap2WirelessSecurity.NONE
-        val open = keyManagement.get(WifiConfiguration.KeyMgmt.NONE)
-        val wpa2 = keyManagement.get(WifiConfiguration.KeyMgmt.WPA2_PSK)
-        val sae = keyManagement.get(WifiConfiguration.KeyMgmt.SAE)
-        return when {
-            open && !wpa2 && !sae -> Iap2WirelessSecurity.NONE
-            wpa2 && sae -> Iap2WirelessSecurity.WPA3_TRANSITION
-            wpa2 -> Iap2WirelessSecurity.WPA_WPA2
-            sae -> Iap2WirelessSecurity.WPA3_ONLY
-            else -> Iap2WirelessSecurity.WPA_WPA2
+        return if (keyManagement.get(WifiConfiguration.KeyMgmt.NONE) && keyManagement.cardinality() == 1) {
+            Iap2WirelessSecurity.NONE
+        } else {
+            Iap2WirelessSecurity.WPA_WPA2
         }
     }
 

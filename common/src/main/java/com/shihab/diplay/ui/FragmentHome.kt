@@ -77,10 +77,6 @@ class FragmentHome : Fragment() {
     internal var currentTab = "direct"
     private lateinit var tabContent: LinearLayout
     private val tabButtons = mutableMapOf<String, View>()
-    internal var lanConnected = false
-    /** 正在连 / 刚连上但系统 SSID 尚未就绪时，用此 SSID 立刻刷新「已连接」行。 */
-    @Volatile
-    internal var pendingLanSsid: String = ""
     private val appGridUi = HomeAppGrid(this, handler)
     private val connectionTabs = HomeConnectionTabs(this)
     /** 车机应用安装 / 卸载 / 更新时重绘应用网格。跟随可见性启停；惰性创建避免成员初始化时 requireContext 崩溃。 */
@@ -151,6 +147,7 @@ class FragmentHome : Fragment() {
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         if (hidden) {
+            appGridUi.cancelSettingsLaunch()
             // 页被 hide（切到其它 tab）时 show/hide 路径不触发 onPause：停掉 tick、Wi‑Fi
             // 扫描监听与应用安装监听，避免隐藏页仍每秒刷新、仍每 10 秒请求一次系统扫描。
             handler.removeCallbacks(tick)
@@ -176,6 +173,7 @@ class FragmentHome : Fragment() {
     ).joinToString("|")
 
     override fun onPause() {
+        appGridUi.cancelSettingsLaunch()
         handler.removeCallbacks(tick)
         // P1 leak兜底：onPause/onDestroyView 路径不经过 onHiddenChanged(true)，广播接收器
         // 不会注销。stopWifiWatchers 幂等（每个 watcher.stop() 有 started 守卫 + runCatching）。
@@ -185,6 +183,8 @@ class FragmentHome : Fragment() {
     }
 
     override fun onDestroyView() {
+        appGridUi.release()
+        connectionTabs.releaseJoin()
         // Fragment 视图销毁时也要停掉扫描监听，避免 ViewModel/视图销毁后 receiver 仍存活。
         connectionTabs.stopWifiWatchers()
         stopAppInstallWatcher()
@@ -455,6 +455,7 @@ class FragmentHome : Fragment() {
     }
 
     private fun doSwitchTab(tab: String, autoEnable: Boolean = true) {
+        if (autoEnable) host.preparation.cancel()
         currentTab = tab
         val ctx = requireContext()
         ShellNetworkActions.saveHomeConnectionTab(ctx, tab)

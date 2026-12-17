@@ -43,9 +43,10 @@ object AirPlayCrypto {
         var implementation: String = cipher.provider.name
     }
 
-    private val platformState = ThreadLocal.withInitial<PlatformChacha?> {
-        PLATFORM_CHACHA_NAMES.firstNotNullOfOrNull { runCatching { Cipher.getInstance(it) }.getOrNull() }
-            ?.let(::PlatformChacha)
+    private val platformState = object : ThreadLocal<PlatformChacha?>() {
+        override fun initialValue(): PlatformChacha? =
+            PLATFORM_CHACHA_NAMES.firstNotNullOfOrNull { runCatching { Cipher.getInstance(it) }.getOrNull() }
+                ?.let(::PlatformChacha)
     }
     private val nativeNote = ThreadLocal<String?>()
     private val directInput = ThreadLocal<ByteBuffer?>()

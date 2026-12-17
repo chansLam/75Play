@@ -16,7 +16,9 @@
 
 package jackpal.androidterm.emulatorview;
 
+import java.io.Closeable;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
@@ -81,7 +83,6 @@ public class TermSession {
 
     private Thread mWriterThread;
     private ByteQueue mWriteQueue;
-    private Handler mWriterHandler;
 
     private CharBuffer mWriteCharBuffer;
     private ByteBuffer mWriteByteBuffer;
@@ -91,8 +92,6 @@ public class TermSession {
     private static final int TRANSCRIPT_ROWS = 10000;
 
     private static final int NEW_INPUT = 1;
-    private static final int NEW_OUTPUT = 2;
-    private static final int FINISH = 3;
     private static final int EOF = 4;
 
     /**
@@ -110,25 +109,34 @@ public class TermSession {
     }
     private FinishCallback mFinishCallback;
 
-    private boolean mIsRunning = false;
-    private Handler mMsgHandler = new Handler() {
+    private volatile boolean mIsRunning;
+    private boolean mFinished;
+    private final Handler mMsgHandler = new SessionHandler(this);
+
+    private static final class SessionHandler extends Handler {
+        private final WeakReference<TermSession> owner;
+
+        SessionHandler(TermSession session) {
+            super(Looper.getMainLooper());
+            owner = new WeakReference<>(session);
+        }
+
         @Override
         public void handleMessage(Message msg) {
-            if (!mIsRunning) {
-                return;
-            }
-            if (msg.what == NEW_INPUT) {
-                readFromProcess();
-            } else if (msg.what == EOF) {
-                new Handler(Looper.getMainLooper()).post(new Runnable() {
-                    @Override
-                    public void run() {
-                        onProcessExit();
-                    }
-                });
-            }
+            TermSession session = owner.get();
+            if (session == null || !session.mIsRunning) return;
+            if (msg.what == NEW_INPUT) session.readFromProcess();
+            else if (msg.what == EOF) session.onProcessExit();
         }
-    };
+    }
+
+    protected final void notifyProcessExit() {
+        if (mIsRunning) mMsgHandler.sendEmptyMessage(EOF);
+    }
+
+    protected final boolean isFinished() {
+        return mFinished;
+    }
 
     private UpdateCallback mTitleChangedListener;
 
@@ -151,7 +159,7 @@ public class TermSession {
             @Override
             public void run() {
                 try {
-                    while(true) {
+                    while (mIsRunning) {
                         int read = mTermIn.read(mBuffer);
                         if (read == -1) {
                             // EOF -- process exited
@@ -161,73 +169,40 @@ public class TermSession {
                         while (read > 0) {
                             int written = mByteQueue.write(mBuffer,
                                     offset, read);
+                            if (written < 0) return;
                             offset += written;
                             read -= written;
-                            mMsgHandler.sendMessage(
-                                    mMsgHandler.obtainMessage(NEW_INPUT));
+                            if (!mMsgHandler.hasMessages(NEW_INPUT)) mMsgHandler.sendEmptyMessage(NEW_INPUT);
                         }
                     }
-                } catch (IOException e) {
+                } catch (IOException ignored) {
+                    // The process closed its stream.
                 } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
-
-                if (exitOnEOF) mMsgHandler.sendMessage(mMsgHandler.obtainMessage(EOF));
+                if (exitOnEOF) notifyProcessExit();
             }
         };
         mReaderThread.setName("TermSession input reader");
 
         mWriteQueue = new ByteQueue(4096);
-        mWriterThread = new Thread() {
-            private byte[] mBuffer = new byte[4096];
-
-            @Override
-            public void run() {
-                Looper.prepare();
-
-                mWriterHandler = new Handler() {
-                    @Override
-                    public void handleMessage(Message msg) {
-                        if (msg.what == NEW_OUTPUT) {
-                            writeToOutput();
-                        } else if (msg.what == FINISH) {
-                            Looper.myLooper().quit();
-                        }
-                    }
-                };
-
-                // Drain anything in the queue from before we started
-                writeToOutput();
-
-                Looper.loop();
-            }
-
-            private void writeToOutput() {
-                ByteQueue writeQueue = mWriteQueue;
-                byte[] buffer = mBuffer;
-                OutputStream termOut = mTermOut;
-
-                int bytesAvailable = writeQueue.getBytesAvailable();
-                int bytesToWrite = Math.min(bytesAvailable, buffer.length);
-
-                if (bytesToWrite == 0) {
-                    return;
+        mWriterThread = new Thread(() -> {
+            byte[] buffer = new byte[4096];
+            try {
+                while (mIsRunning) {
+                    int count = mWriteQueue.read(buffer, 0, buffer.length);
+                    if (count < 0) break;
+                    mTermOut.write(buffer, 0, count);
+                    mTermOut.flush();
                 }
-
-                try {
-                    writeQueue.read(buffer, 0, bytesToWrite);
-                    termOut.write(buffer, 0, bytesToWrite);
-                    termOut.flush();
-                } catch (IOException e) {
-                    // Ignore exception
-                    // We don't really care if the receiver isn't listening.
-                    // We just make a best effort to answer the query.
-                    e.printStackTrace();
-                } catch (InterruptedException e) {
-                    e.printStackTrace();
-                }
+            } catch (IOException ignored) {
+                // The process closed its stream.
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                mWriteQueue.close();
             }
-        };
-        mWriterThread.setName("TermSession output writer");
+        }, "TermSession output writer");
     }
 
     protected void onProcessExit() {
@@ -241,6 +216,7 @@ public class TermSession {
      * @param rows The number of rows in the terminal window.
      */
     public void initializeEmulator(int columns, int rows) {
+        if (mFinished || mIsRunning) return;
         mTranscriptScreen = new TranscriptScreen(columns, TRANSCRIPT_ROWS, rows, mColorScheme);
         mEmulator = new TerminalEmulator(this, mTranscriptScreen, columns, rows, mColorScheme);
         mEmulator.setDefaultUTF8Mode(mDefaultUTF8Mode);
@@ -274,9 +250,9 @@ public class TermSession {
         try {
             while (count > 0) {
                 int written = mWriteQueue.write(data, offset, count);
+                if (written < 0) return;
                 offset += written;
                 count -= written;
-                notifyNewOutput();
             }
         } catch (InterruptedException e) {
         }
@@ -333,16 +309,6 @@ public class TermSession {
         encoder.encode(charBuf, byteBuf, true);
         encoder.flush(byteBuf);
         write(byteBuf.array(), 0, byteBuf.position()-1);
-    }
-
-    /* Notify the writer thread that there's new output waiting */
-    private void notifyNewOutput() {
-        Handler writerHandler = mWriterHandler;
-        if (writerHandler == null) {
-           /* Writer thread isn't started -- will pick up data once it does */
-           return;
-        }
-        writerHandler.sendEmptyMessage(NEW_OUTPUT);
     }
 
     /**
@@ -496,6 +462,7 @@ public class TermSession {
             return;
         }
 
+        if (bytesRead <= 0) return;
         // Give subclasses a chance to process the read data
         processInput(mReceiveBuffer, 0, bytesRead);
         notifyUpdate();
@@ -616,26 +583,29 @@ public class TermSession {
      * <code>OutputStream</code>.
      */
     public void finish() {
+        if (mFinished) return;
+        mFinished = true;
         mIsRunning = false;
-        mEmulator.finish();
-        if (mTranscriptScreen != null) {
-            mTranscriptScreen.finish();
-        }
+        mMsgHandler.removeCallbacksAndMessages(null);
+        mByteQueue.close();
+        mWriteQueue.close();
+        mReaderThread.interrupt();
+        mWriterThread.interrupt();
+        closeStream(mTermIn);
+        closeStream(mTermOut);
+        if (mEmulator != null) mEmulator.finish();
+        if (mTranscriptScreen != null) mTranscriptScreen.finish();
+        FinishCallback callback = mFinishCallback;
+        mFinishCallback = null;
+        if (callback != null) callback.onSessionFinish(this);
+    }
 
-        // Stop the reader and writer threads, and close the I/O streams
-        if (mWriterHandler != null) {
-            mWriterHandler.sendEmptyMessage(FINISH);
-        }
+    private static void closeStream(Closeable stream) {
+        if (stream == null) return;
         try {
-            mTermIn.close();
-            mTermOut.close();
-        } catch (IOException e) {
-            // We don't care if this fails
-        } catch (NullPointerException e) {
-        }
-
-        if (mFinishCallback != null) {
-            mFinishCallback.onSessionFinish(this);
+            stream.close();
+        } catch (IOException ignored) {
+            // Closing either endpoint may already have closed the underlying descriptor.
         }
     }
 }

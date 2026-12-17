@@ -1,7 +1,5 @@
 package com.shihab.diplay
 
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -9,20 +7,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.MediaCodecInfoBuilder
-import org.robolectric.shadows.ShadowMediaCodecList
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], manifest = Config.NONE)
+@Config(shadows = [DecoderListShadow::class], sdk = [29], manifest = Config.NONE)
 class CarPlayRotationTest {
-    @Before fun setup() { ShadowMediaCodecList.reset() }
-    @After fun cleanup() { ShadowMediaCodecList.reset() }
+    @Before fun setup() { DecoderListShadow.reset() }
+    @After fun cleanup() { DecoderListShadow.reset() }
 
     @Test fun unrelatedSoftwareCannotApproveASquareUnsupportedByTheDefaultHardware() {
         val hardware = decoder("c2.test.hardware", 1920, 1080)
         val software = decoder("c2.android.avc.decoder", 4096, 4096, hardware = false)
-        assertFalse(hardware.getCapabilitiesForType(AVC).videoCapabilities!!.isSizeSupported(1280, 1280))
-        assertTrue(software.getCapabilitiesForType(AVC).videoCapabilities!!.isSizeSupported(1920, 1920))
+        assertFalse(hardware.isSizeSupported(1280, 1280))
+        assertTrue(software.isSizeSupported(1920, 1920))
         assertNull(CarPlayRotation.squareSide(1920, CarPlayRotation.Picture.SMOOTHER, hevc = false, configures = DECLINES))
     }
 
@@ -119,28 +115,11 @@ class CarPlayRotationTest {
     }
 
     private fun decoder(name: String, maxWidth: Int, maxHeight: Int, hardware: Boolean = true,
-        mime: String = AVC): MediaCodecInfo {
-        val format = MediaFormat.createVideoFormat(mime, maxWidth, maxHeight).apply {
-            setString("size-range", "64x64-${maxWidth}x${maxHeight}")
-            setString("alignment", "2x2")
-            setString("frame-rate-range", "1-60")
-        }
-        val level = MediaCodecInfo.CodecProfileLevel().apply {
-            profile = if (mime == HEVC) MediaCodecInfo.CodecProfileLevel.HEVCProfileMain
-                else MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
-            this.level = if (mime == HEVC) MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
-                else MediaCodecInfo.CodecProfileLevel.AVCLevel52
-        }
-        val capabilities = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-            .setMediaFormat(format).setColorFormats(intArrayOf(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))
-            .setProfileLevels(arrayOf(level)).build()
-        return MediaCodecInfoBuilder.newBuilder().setName(name).setIsHardwareAccelerated(hardware)
-            .setIsSoftwareOnly(!hardware).setCapabilities(capabilities).build().also(ShadowMediaCodecList::addCodec)
-    }
+        mime: String = AVC) = DecoderListShadow.add(name, mime, hardware, maxWidth, maxHeight)
 
     companion object {
         private val DECLINES: (String, String, Int) -> Boolean = { _, _, _ -> false }
-        private const val AVC = MediaFormat.MIMETYPE_VIDEO_AVC
-        private const val HEVC = MediaFormat.MIMETYPE_VIDEO_HEVC
+        private const val AVC = DecoderCapabilities.AVC_MIME
+        private const val HEVC = DecoderCapabilities.HEVC_MIME
     }
 }

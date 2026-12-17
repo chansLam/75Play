@@ -26,7 +26,7 @@ class ExistingWifiManager(
             ?: throw IllegalStateException("ConnectivityManager is unavailable")
     @Suppress("DEPRECATION")
     private val wifi =
-        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        context.applicationWifiManager()
             ?: throw IllegalStateException("WifiManager is unavailable")
     private val lock = Any()
     private val invalidated = AtomicBoolean()

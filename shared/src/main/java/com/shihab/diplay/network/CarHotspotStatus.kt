@@ -28,7 +28,7 @@ object CarHotspotStatus {
      */
     fun isEnabled(context: Context): Boolean? {
         val app = context.applicationContext
-        val wifi = wifiManager(app)
+        val wifi = app.applicationWifiManager()
         return read(
             state = { wifi?.let { apStateMethod()?.invoke(it) as? Int } },
             enabled = { wifi?.let { apEnabledMethod()?.invoke(it) as? Boolean } },
@@ -43,21 +43,14 @@ object CarHotspotStatus {
     }
 
     /**
-     * KitKat SoftAP enable for Changan OS_S311-WT style ROMs. Closes STA first when needed.
+     * KitKat SoftAP request. CarHotspotEnable owns STA teardown and rollback.
      * Prefers [preferredConfig] (DiPlay SSID/passphrase), then the ROM-saved AP config, then null.
-     * If SoftAP enable fails after turning STA off, STA is restored when it was previously on.
      */
     fun enableIfPossible(context: Context, preferredConfig: WifiConfiguration? = null): Boolean? {
         // Spoofed ROMs may report SDK ≥ 26 while RELEASE is still 4.4.x.
         if (realSdkInt() >= 26) return null
-        val wifi = wifiManager(context.applicationContext) ?: return null
+        val wifi = context.applicationWifiManager() ?: return null
         return runCatching {
-            @Suppress("DEPRECATION")
-            val wifiWasEnabled = runCatching { wifi.isWifiEnabled }.getOrDefault(false)
-            if (wifiWasEnabled) {
-                @Suppress("DEPRECATION")
-                runCatching { wifi.isWifiEnabled = false }
-            }
             val method = WifiManager::class.java.getMethod(
                 "setWifiApEnabled",
                 WifiConfiguration::class.java,
@@ -72,10 +65,6 @@ object CarHotspotStatus {
             }
             if (!enabled) {
                 enabled = runCatching { method.invoke(wifi, null, true) as Boolean }.getOrDefault(false)
-            }
-            if (!enabled && wifiWasEnabled) {
-                @Suppress("DEPRECATION")
-                runCatching { wifi.isWifiEnabled = true }
             }
             enabled
         }.getOrNull()
@@ -104,14 +93,9 @@ object CarHotspotStatus {
     private fun unquoteWifi(value: String?): String? =
         value?.trim()?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
 
-    private fun wifiManager(app: Context): WifiManager? {
-        @Suppress("DEPRECATION")
-        return app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-    }
-
     /** SSID and passphrase already stored by the head unit, when the ROM exposes them. */
     fun savedSoftAp(context: Context): SavedSoftAp? {
-        val wifi = wifiManager(context.applicationContext) ?: return null
+        val wifi = context.applicationWifiManager() ?: return null
         val configuration = readSoftApConfiguration(wifi) ?: return null
         val ssid = unquoteWifi(configuration.SSID) ?: return null
         return SavedSoftAp(ssid, unquoteWifi(configuration.preSharedKey).orEmpty())

@@ -218,7 +218,6 @@ class ShellChrome(
      * 必须调用本方法（或直接 recreate() 整个 Activity——FragmentManager 随之销毁，缓存自然失效）
      * 的入口：
      *  - [android.app.Activity.onConfigurationChanged]（旋转 / 系统密度变化）；
-     *  - [android.app.Activity.onMultiWindowModeChanged]（分屏切换）；
      *  - 回前台后语言被系统改回去（onResume / onWindowFocusChanged 里 enforceAppLocale）；
      *  - 主题 / 深色模式切换走 Activity 重建时无需单独调用（recreate 即等价）。
      * 语言切换目前走 [android.app.Activity.recreate]，同样无需单独调用。

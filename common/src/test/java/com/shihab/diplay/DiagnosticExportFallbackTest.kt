@@ -79,6 +79,32 @@ class DiagnosticExportFallbackTest {
         assertFalse(copy.exists())
     }
 
+    @Test fun concurrentExportsCannotOverwriteOrCleanUpAnotherReport() {
+        val directory = File(context.cacheDir, "same-name").apply { mkdirs() }
+        val app = context
+        val ready = java.util.concurrent.CountDownLatch(1)
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val results = (1..4).map { id ->
+                workers.submit<String?> {
+                    ready.await()
+                    try {
+                        DiagnosticExportStore.saveWithoutPicker(app, "same.txt", "report$id", directory)
+                        "report$id"
+                    } catch (_: IOException) {
+                        null
+                    }
+                }
+            }
+            ready.countDown()
+            val saved = results.mapNotNull { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            assertEquals(1, saved.size)
+            assertEquals(saved.single(), File(directory, "same.txt").readText())
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
     @Test fun unavailableSelectedUsbVolumeDoesNotClaimSuccess() {
         val blocked = File(context.cacheDir, "not-a-directory").apply { writeText("block") }
         assertThrows(IOException::class.java) {

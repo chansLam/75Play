@@ -233,10 +233,10 @@ internal class HomeConnectionTabs(
         val systemSsid = host.currentWifiSsid()
         val cur = when {
             systemSsid.isNotBlank() -> systemSsid
-            home.pendingLanSsid.isNotBlank() -> home.pendingLanSsid
+            pendingLanSsid.isNotBlank() -> pendingLanSsid
             else -> ""
         }
-        val connecting = systemSsid.isBlank() && home.pendingLanSsid.isNotBlank()
+        val connecting = systemSsid.isBlank() && pendingLanSsid.isNotBlank()
         if (cur.isNotBlank()) {
             val wifiRow = GlassSettingsRows.rowWrap(ctx)
             wifiRow.addView(
@@ -321,7 +321,7 @@ internal class HomeConnectionTabs(
             addView(list)
         }
         watchWifiList(listScroll, excludeSsid, holdsPage = true) { networks ->
-            if (!home.isAdded || home.currentTab != "lan" || home.pendingLanSsid.isNotBlank()) return@watchWifiList
+            if (!home.isAdded || home.currentTab != "lan" || pendingLanSsid.isNotBlank()) return@watchWifiList
             val scrollY = listScroll.scrollY
             list.removeAllViews()
             if (networks.isEmpty()) {
@@ -350,7 +350,7 @@ internal class HomeConnectionTabs(
     ) {
         val watcher = WifiListWatcher(anchor.context.applicationContext, host) { networks ->
             val shown = networks.filterNot {
-                excludeSsid.isNotBlank() && it.ssid.equals(excludeSsid, ignoreCase = true)
+                excludeSsid.isNotBlank() && it.ssid == excludeSsid
             }
             render(shown)
         }
@@ -404,10 +404,10 @@ internal class HomeConnectionTabs(
 
     private fun onWifiSelected(net: WifiEntry) {
         val ctx = home.requireContext()
-        val savedPass = if (AirPlayPersistence.loadExistingWifiSsid(ctx) == net.ssid)
-            AirPlayPersistence.loadExistingWifiPassphrase(ctx) else ""
-        if (!net.secured || savedPass.isNotEmpty()) {
-            connectLanTo(net.ssid, savedPass)
+        val current = host.preparation.begin()
+        val savedPass = AirPlayPersistence.passwordForWifi(ctx, net.ssid)
+        if (!net.secured || !savedPass.isNullOrEmpty()) {
+            connectLanTo(net.ssid, if (net.secured) savedPass.orEmpty() else "", current)
             return
         }
         DiPlayDialog.showInput(
@@ -417,50 +417,45 @@ internal class HomeConnectionTabs(
             assist = net.ssid,
             save = ctx.getString(R.string.home_save_and_connect_wifi),
             validator = { null },
-            onSave = { pass -> connectLanTo(net.ssid, pass) },
+            onSave = { pass -> if (current()) connectLanTo(net.ssid, pass, current) },
         )
     }
 
-    private fun connectLanTo(ssid: String, pass: String) {
-        val ctx = home.requireContext()
-        AirPlayPersistence.saveExistingWifiCredentials(ctx, ssid, pass)
-        AirPlayPersistence.saveWirelessHotspotMode(ctx, WirelessHotspotMode.EXISTING_WIFI)
-        home.pendingLanSsid = ssid
-        home.lanConnected = true
-        home.currentTab = "lan"
+    private var joining: (() -> Boolean)? = null
+    private var joiningSsid = ""
+    private val pendingLanSsid get() = if (joining?.invoke() == true) joiningSsid else ""
+
+    fun releaseJoin() {
+        if (joining?.invoke() == true) host.preparation.cancel()
+        joining = null
+    }
+
+    private fun connectLanTo(ssid: String, pass: String, current: () -> Boolean) {
+        val activity = home.requireActivity()
+        val shell = host
+        val originalView = home.view ?: return
+        AirPlayPersistence.saveWirelessHotspotMode(activity, WirelessHotspotMode.EXISTING_WIFI)
+        joining = current
+        joiningSsid = ssid
         refresh()
-        host.showGlassToast(ctx.getString(R.string.home_connecting_wifi, ssid), DiPlayToast.Type.INFO)
-        Thread {
-            val ok = host.connectToWifi(ssid, pass)
-            home.view?.post {
-                if (!home.isAdded) return@post
+        shell.showGlassToast(activity.getString(R.string.home_connecting_wifi, ssid), DiPlayToast.Type.INFO)
+        Thread({
+            val ok = runCatching { shell.connectToWifi(ssid, pass, current) }.getOrDefault(false)
+            activity.runOnUiThread {
+                if (!current() || home.view !== originalView || home.currentTab != "lan") return@runOnUiThread
+                joining = null
                 if (ok) {
-                    home.pendingLanSsid = ""
-                    home.lanConnected = true
-                    host.showGlassToast(ctx.getString(R.string.home_connected_wifi) + " · " + ssid, DiPlayToast.Type.SUCCESS)
+                    AirPlayPersistence.saveExistingWifiCredentials(activity, ssid, pass)
+                    shell.showGlassToast(activity.getString(R.string.home_connected_wifi) + " · " + ssid, DiPlayToast.Type.SUCCESS)
                     refresh()
-                    host.connect(true)
+                    shell.connect(true)
                 } else {
-                    val now = host.currentWifiSsid()
-                    if (now.equals(ssid, ignoreCase = true)) {
-                        home.pendingLanSsid = ""
-                        home.lanConnected = true
-                        refresh()
-                        host.connect(true)
-                    } else {
-                        home.pendingLanSsid = ""
-                        home.lanConnected = false
-                        // A failed join of this SSID must not wipe the password of the network
-                        // that is still up. Clear only the attempt we just saved.
-                        if (AirPlayPersistence.loadExistingWifiSsid(ctx).equals(ssid, ignoreCase = true)) {
-                            AirPlayPersistence.saveExistingWifiCredentials(ctx, ssid, "")
-                        }
-                        host.showGlassToast(ctx.getString(R.string.home_connect_wifi_failed, ssid), DiPlayToast.Type.ERROR)
-                        refresh()
-                    }
+                    AirPlayPersistence.forgetFailedWifiPassword(activity, ssid, pass)
+                    shell.showGlassToast(activity.getString(R.string.home_connect_wifi_failed, ssid), DiPlayToast.Type.ERROR)
+                    refresh()
                 }
             }
-        }.apply { isDaemon = true }.start()
+        }, "shell-wifi-join").apply { isDaemon = true }.start()
     }
 
     private fun label(ctx: android.content.Context, text: String, size: Float, color: Int, bold: Boolean = false): TextView =

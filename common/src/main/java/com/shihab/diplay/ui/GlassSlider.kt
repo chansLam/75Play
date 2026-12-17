@@ -13,6 +13,7 @@ import com.shihab.diplay.ui.theme.ShellSpacing
  * Tonal picture-adjustment slider with a primary progress segment and outlined handle.
  * 继承 [SeekBar]，进度和监听不用改。
  */
+@android.annotation.SuppressLint("AppCompatCustomView") // Custom drawing uses the platform SeekBar on KitKat.
 class GlassSlider(context: Context) : SeekBar(context) {
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG)

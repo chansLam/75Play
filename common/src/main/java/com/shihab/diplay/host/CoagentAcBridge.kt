@@ -172,11 +172,21 @@ object CoagentAcBridge {
      */
     fun startRetries() {
         synchronized(retryLock) {
-            if (retryRunnable != null) return
+            if (onTemperatureChanged == null || retryRunnable != null) return
             attempts = 0
-            val runnable = Runnable { attemptOnce() }
+            val runnable = object : Runnable {
+                override fun run() = attemptOnce(this)
+            }
             retryRunnable = runnable
             worker.post(runnable)
+        }
+    }
+
+    fun stopRetries() {
+        synchronized(retryLock) {
+            onTemperatureChanged = null
+            retryRunnable?.let { worker.removeCallbacks(it) }
+            retryRunnable = null
         }
     }
 
@@ -188,11 +198,11 @@ object CoagentAcBridge {
         }
     }
 
-    private fun attemptOnce() {
+    private fun attemptOnce(attempt: Runnable) {
         register()
         refreshSnapshot()
         synchronized(retryLock) {
-            val runnable = retryRunnable ?: return
+            if (retryRunnable !== attempt) return
             attempts++
             val done = registered && snapshotReady
             if (done || attempts >= MAX_ATTEMPTS) {
@@ -203,7 +213,7 @@ object CoagentAcBridge {
                 )
                 return
             }
-            worker.postDelayed(runnable, RETRY_INTERVAL_MS)
+            worker.postDelayed(attempt, RETRY_INTERVAL_MS)
         }
     }
 

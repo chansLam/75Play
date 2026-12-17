@@ -43,7 +43,6 @@ import org.robolectric.util.ReflectionHelpers
 class CarPlayHostDisplaySizeTest {
     private lateinit var activity: CarPlayHostActivity
     private lateinit var controllerConstruction: MockedConstruction<CarPlayController>
-    private val sizeClass = Class.forName("com.shihab.diplay.CarPlayHostActivity\$DisplaySize")
 
     @Before fun setUp() {
         activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
@@ -226,13 +225,26 @@ class CarPlayHostDisplaySizeTest {
         assertWindowBars(false, false)
     }
 
+    @Test fun cancellingResizeAllowsTheSameSizeToBeScheduledAfterResume() {
+        startSession()
+        scheduleSize(700, 990)
+        assertTrue(activity.hostDisplayLayout.hasPendingSize)
+        activity.hostDisplayLayout.cancelPendingSize()
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertEquals(size(1920, 990), activity.activeDisplaySize)
+        scheduleSize(700, 990)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertEquals(size(700, 990), activity.activeDisplaySize)
+        assertFalse(activity.hostDisplayLayout.hasPendingSize)
+    }
+
     @Test fun quickOpenAndCloseCancelsThePendingShrink() {
         startSession()
         scheduleSize(700, 990)
         scheduleSize(1920, 990)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
         assertEquals(size(1920, 990), getField("activeDisplaySize"))
-        assertNull(getField("pendingDisplaySize"))
+        assertFalse(activity.hostDisplayLayout.hasPendingSize)
         assertEquals(0, getField("restartGeneration"))
     }
 
@@ -268,7 +280,7 @@ class CarPlayHostDisplaySizeTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
 
         assertSessionSize(2250, 1080)
-        assertNull(getField("pendingDisplaySize"))
+        assertFalse(activity.hostDisplayLayout.hasPendingSize)
         assertEquals(1, getField("restartGeneration"))
     }
 
@@ -283,7 +295,7 @@ class CarPlayHostDisplaySizeTest {
         scheduleSize(1080, 2250)
 
         assertSessionSize(1080, 2250)
-        assertNull(getField("pendingDisplaySize"))
+        assertFalse(activity.hostDisplayLayout.hasPendingSize)
         assertEquals(1, getField("restartGeneration"))
     }
 
@@ -303,7 +315,7 @@ class CarPlayHostDisplaySizeTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
 
         assertSessionSize(1920, 990)
-        assertNull(getField("pendingDisplaySize"))
+        assertFalse(activity.hostDisplayLayout.hasPendingSize)
         assertEquals(1, getField("restartGeneration"))
     }
 
@@ -435,20 +447,13 @@ class CarPlayHostDisplaySizeTest {
         assertEquals(height, display.height)
     }
 
-    private fun size(width: Int, height: Int): Any = sizeClass
-        .getDeclaredConstructor(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-        .apply { isAccessible = true }.newInstance(width, height)
+    private fun size(width: Int, height: Int) = CarPlayHostActivity.DisplaySize(width, height)
 
-    private fun applySize(width: Int, height: Int) {
-        val layout = activity.javaClass.getDeclaredField("hostDisplayLayout").apply { isAccessible = true }.get(activity)
-        layout.javaClass.getDeclaredMethod("applyDisplaySize", sizeClass)
-            .apply { isAccessible = true }.invoke(layout, size(width, height))
-    }
+    private fun applySize(width: Int, height: Int) =
+        activity.hostDisplayLayout.applyDisplaySize(size(width, height))
 
-    private fun scheduleSize(width: Int, height: Int) {
-        activity.javaClass.getDeclaredMethod("scheduleDisplaySize", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            .apply { isAccessible = true }.invoke(activity, width, height)
-    }
+    private fun scheduleSize(width: Int, height: Int) =
+        activity.hostDisplayLayout.scheduleDisplaySize(width, height)
 
     private fun touch(view: View, action: Int, x: Float, y: Float) {
         val event = MotionEvent.obtain(0, 0, action, x, y, 0)

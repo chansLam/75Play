@@ -51,7 +51,7 @@ internal class ManualHotspotInterfaces(
 
     private fun legacyWifiUpstreams(): Set<String> {
         if (connectivity?.getNetworkInfo(ConnectivityManager.TYPE_WIFI)?.isConnected != true) return emptySet()
-        val wifi = context.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+        val wifi = context.applicationWifiManager()
         val ip = wifi?.connectionInfo?.ipAddress ?: return emptySet()
         if (ip == 0) return emptySet()
         val address = java.net.InetAddress.getByAddress(ByteArray(4) { (ip ushr (8 * it)).toByte() })

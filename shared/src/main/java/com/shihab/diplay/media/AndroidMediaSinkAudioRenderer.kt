@@ -16,10 +16,8 @@ import com.shihab.diplay.compat.inputBufferCompat
 import com.shihab.diplay.compat.outputBufferCompat
 import java.io.Closeable
 import java.nio.ByteBuffer
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.TimeUnit
 import com.shihab.diplay.util.AppLog
 
 /** Decodes AAC-LC/Opus to PCM and plays it, or plays wired LPCM directly. */
@@ -38,7 +36,6 @@ internal class AudioRenderer(
     private val echoReference: EchoReference? = null,
     voiceFilter: Boolean = false,
 ) : Closeable {
-    private data class AudioPacket(val rtp: ByteArray, val sample: Int)
 
     private val pcmChannels = if (format.channels >= 2) 2 else 1
     private val voiceFilter = if (voiceFilter && format.sampleRate > 0) VoiceFilter(format.sampleRate, pcmChannels) else null
@@ -46,7 +43,10 @@ internal class AudioRenderer(
     // Keep absent framework types out of Dalvik's erased lambda/field casts on KitKat.
     private var trackAttributes: Any? = null
     private var mappedChannel: AudioChannel? = null
-    private val queue = ArrayBlockingQueue<AudioPacket>(MAX_QUEUED_PACKETS)
+    private val queue = AudioPlaybackQueue(
+        MAX_QUEUED_PACKETS,
+        if (format.audioType == "media") MediaPacketLagGuard(format.sampleRate) else null,
+    )
     @Volatile private var running = true
     @Volatile private var started = false
     private var codec: MediaCodec? = null
@@ -94,8 +94,6 @@ internal class AudioRenderer(
     private var lastPcmWriteNs = 0L
     private var rebufferCount = 0
     /** Music with sustained decoder backpressure must not keep playing minutes-old packets. */
-    private val mediaLagGuard = if (format.audioType == "media") MediaPacketLagGuard(format.sampleRate) else null
-    @Volatile private var newestRtpSample = 0
     private var lagRecoveryReports = 0
     private var clockTrim: MediaClockTrim? = null
     private var diagnosticStage = "starting"
@@ -105,48 +103,34 @@ internal class AudioRenderer(
     private var softwareAacFallbackDone = false
     private val thread = Thread(::run, "carplay-audio").apply { isDaemon = true }
 
-    fun start() {
-        if (started) return
+    @Synchronized fun start() {
+        if (started || !running) return
         started = true
         thread.start()
     }
 
     fun submit(rtp: ByteArray, sample: Int) {
-        if (started) {
-            packetsReceived.incrementAndGet()
-            val now = System.nanoTime()
-            val previous = lastArrivalNs.getAndSet(now)
-            if (previous != 0L) {
-                val gap = (now - previous) / 1_000_000L
-                var old = maxArrivalGapMs.get()
-                while (gap > old && !maxArrivalGapMs.compareAndSet(old, gap)) old = maxArrivalGapMs.get()
-            }
+        if (!started || !running) {
+            if (format.payloadType != BufferedAudioStream.STREAM_TYPE) AudioPacketBuffers.give(rtp)
+            return
         }
-        val owned = retainForPlayback(rtp)
-        val packet = AudioPacket(owned, sample)
-        if (!started || !offerDroppingOldest(packet)) {
-            AudioPacketBuffers.give(owned)
-            if (started) {
-                packetsDropped.incrementAndGet()
-                packetsDroppedTotal.incrementAndGet()
-            }
-            if (started && !droppedPacketsLogged) {
+        packetsReceived.incrementAndGet()
+        val now = System.nanoTime()
+        val previous = lastArrivalNs.getAndSet(now)
+        if (previous != 0L) {
+            val gap = (now - previous) / 1_000_000L
+            var old = maxArrivalGapMs.get()
+            while (gap > old && !maxArrivalGapMs.compareAndSet(old, gap)) old = maxArrivalGapMs.get()
+        }
+        if (queue.offer(AudioPacket(retainForPlayback(rtp), sample))) {
+            packetsDropped.incrementAndGet()
+            packetsDroppedTotal.incrementAndGet()
+            if (!droppedPacketsLogged) {
                 droppedPacketsLogged = true
                 AppLog.w(TAG, "audio queue full; dropping oldest packets to bound latency")
                 report("Audio: queue full audioType=${format.audioType}")
             }
         }
-    }
-
-    private fun offerDroppingOldest(packet: AudioPacket): Boolean {
-        if (queue.offer(packet)) return true
-        val discarded = queue.poll()
-        if (discarded != null) {
-            AudioPacketBuffers.give(discarded.rtp)
-            packetsDropped.incrementAndGet()
-            packetsDroppedTotal.incrementAndGet()
-        }
-        return queue.offer(packet)
     }
 
     /**
@@ -162,6 +146,7 @@ internal class AudioRenderer(
 
     override fun close() {
         running = false
+        queue.close()
         // Release this renderer's audio focus. Without this, a finished call leaves its track
         // in MediaFocusManager; media reopened afterwards never wins focus and stays silent.
         abandonAudioFocus()
@@ -175,8 +160,8 @@ internal class AudioRenderer(
                 "mapping=${if (advancedAudioChannelMapping) "automotive" else "mobile"} " +
                 "mediaChannel=$mediaChannel navigationChannel=$navigationChannel focus=$audioFocusEnabled") }
             when (format.codec) {
-                AudioCodecKind.AAC_LC -> configureCodec(MediaFormat.MIMETYPE_AUDIO_AAC)
-                AudioCodecKind.OPUS -> configureCodec(MediaFormat.MIMETYPE_AUDIO_OPUS)
+                AudioCodecKind.AAC_LC -> configureCodec(AAC_MIME)
+                AudioCodecKind.OPUS -> configureCodec(OPUS_MIME)
                 AudioCodecKind.LPCM -> Unit
             }
             createTrack()
@@ -189,11 +174,12 @@ internal class AudioRenderer(
             } else {
                 null
             }
+            if (!running) return
             diagnosticStage = "focus"
             requestAudioFocus()
             while (running) {
                 diagnosticStage = "packet"
-                queue.poll(AUDIO_POLL_MILLIS, TimeUnit.MILLISECONDS)?.let(::handle)
+                queue.poll(AUDIO_POLL_MILLIS)?.let(::handle)
                 // Trim the head unit's audio clock toward the iPhone's so music does not drift.
                 track?.let { if (playbackStarted) trimClock(it) }
                 // Output becomes ready asynchronously, including after the last packet of a burst.
@@ -220,10 +206,8 @@ internal class AudioRenderer(
                 reportFailure(error)
             }
         } finally {
-            while (true) {
-                val leftover = queue.poll() ?: break
-                AudioPacketBuffers.give(leftover.rtp)
-            }
+            running = false
+            queue.close()
             runCatching { logStatsIfDue(force = true) }
             release()
         }
@@ -244,7 +228,7 @@ internal class AudioRenderer(
             setInteger(MediaFormat.KEY_SAMPLE_RATE, format.sampleRate)
             setInteger(MediaFormat.KEY_CHANNEL_COUNT, format.channels)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
-            if (mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+            if (mime == AAC_MIME) {
                 setInteger(MediaFormat.KEY_IS_ADTS, 1)
                 setByteBuffer("csd-0", ByteBuffer.wrap(aacAudioSpecificConfig()))
             } else {
@@ -253,7 +237,7 @@ internal class AudioRenderer(
                 setByteBuffer("csd-2", ByteBuffer.wrap(opusSeekPreRoll()))
             }
         }
-        if (mime == MediaFormat.MIMETYPE_AUDIO_AAC) {
+        if (mime == AAC_MIME) {
             AppLog.i(
                 TAG,
                 "audio AAC config rate=${format.sampleRate} channels=${format.channels} " +
@@ -307,7 +291,7 @@ internal class AudioRenderer(
         softwareAacFallbackDone = true
         val inputs = inputQueued
         val frames = totalWrittenFrames
-        val replacement = createConfiguredDecoder(MediaFormat.MIMETYPE_AUDIO_AAC, forceSoftware = true)
+        val replacement = createConfiguredDecoder(AAC_MIME, forceSoftware = true)
             ?: return
         val old = codec
         codec = replacement
@@ -472,7 +456,7 @@ internal class AudioRenderer(
             TAG,
             "audio route type=${format.payloadType} audioType=${format.audioType} " +
                 "mode=${if (advancedAudioChannelMapping) AudioChannelMappingMode.AUTOMOTIVE_BUS else AudioChannelMappingMode.MOBILE_COMPATIBLE} " +
-                "channel=${selection.channel} ${AudioRouteLog.describe(selection.channel, selection.contentType, streamType())} " +
+                "channel=${selection.channel} stream=${streamType()} " +
                 "streamOverride=$streamOverride " +
                 "focus=${if (audioFocusEnabled) "on" else "off"}",
         )
@@ -577,12 +561,7 @@ internal class AudioRenderer(
     private fun handle(packet: AudioPacket) {
         val rtp = packet.rtp
         try {
-            newestRtpSample = packet.sample
-            // Hold short Wi-Fi bursts intact. If compressed audio remains >1.5s behind for
-            // another 1.5s, skip only stale undecoded packets to catch up to the live song.
-            val removed = mediaLagGuard?.recover(
-                queue, packet.sample, AudioPacket::sample, System.nanoTime(),
-            ) { AudioPacketBuffers.give(it.rtp) } ?: 0
+            val removed = queue.recover(System.nanoTime())
             if (removed > 0) {
                 packetsDropped.addAndGet(removed)
                 packetsDroppedTotal.addAndGet(removed)
@@ -769,8 +748,7 @@ internal class AudioRenderer(
                     if (decoderOutputReports < 4) runCatching {
                         val outputFormat = codec.outputFormat
                         val metadata = "rate=${outputFormat.intOrNull(MediaFormat.KEY_SAMPLE_RATE)} " +
-                            "channels=${outputFormat.intOrNull(MediaFormat.KEY_CHANNEL_COUNT)} " +
-                            "pcmEncoding=${outputFormat.intOrNull(MediaFormat.KEY_PCM_ENCODING)}"
+                            "channels=${outputFormat.intOrNull(MediaFormat.KEY_CHANNEL_COUNT)}"
                         if (metadata != lastDecoderOutputMetadata) {
                             lastDecoderOutputMetadata = metadata
                             decoderOutputReports++
@@ -1067,6 +1045,7 @@ internal class AudioRenderer(
     private fun AudioTrack.compatUnderruns(): Int = 0
 
     private companion object {
+        const val AAC_MIME = "audio/mp4a-latm"
         const val TAG = "xcertplay"
         // AudioManager.STREAM_ACCESSIBILITY was added in API 26 (value 10). Keep compatibility for API < 26.
         const val STREAM_ACCESSIBILITY_COMPAT = 10

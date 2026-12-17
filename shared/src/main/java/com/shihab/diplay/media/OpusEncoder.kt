@@ -99,14 +99,14 @@ internal class OpusEncoder(bitrate: Int) : Closeable {
         var created: MediaCodec? = null
         return try {
             val format = MediaFormat.createAudioFormat(
-                MediaFormat.MIMETYPE_AUDIO_OPUS,
+                OPUS_MIME,
                 SAMPLE_RATE,
                 CHANNELS,
             ).apply {
                 setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_BYTES)
             }
-            created = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+            created = MediaCodec.createEncoderByType(OPUS_MIME)
             created.configure(
                 format,
                 null,
@@ -157,3 +157,5 @@ internal class OpusEncoder(bitrate: Int) : Closeable {
         const val FIRST_PACKET_LOG_COUNT = 3
     }
 }
+
+internal const val OPUS_MIME = "audio/opus"

@@ -823,11 +823,10 @@ object DiPlayDialog {
     fun showManageApps(
         context: Context,
         apps: List<CarAppCatalog.App>,
-        isShown: (CarAppCatalog.App) -> Boolean,
-        isSystem: (CarAppCatalog.App) -> Boolean,
-        onSetShown: (CarAppCatalog.App, Boolean) -> Unit,
+        hiddenPackages: Set<String>,
+        onHiddenChanged: (Set<String>) -> Unit,
         onDismiss: () -> Unit,
-    ) {
+    ): Dialog {
         val d = themed(context)
         d.setOnDismissListener { onDismiss() }
         val shell = openShell(
@@ -840,81 +839,74 @@ object DiPlayDialog {
             textSize = ShellType.CAPTION
             setPadding(0, GlassColors.dp(context, 2), 0, GlassColors.dp(context, 4))
         })
-        val state = mutableMapOf<String, Boolean>()
-        apps.forEach { state[it.packageName] = isShown(it) }
-
-        fun checkbox(on: Boolean): TextView = TextView(context).apply {
-            gravity = Gravity.CENTER
-            textSize = ShellType.CAPTION
-            text = if (on) "✓" else ""
-            setTextColor(if (on) GlassColors.NAV_SELECTED_TEXT else GlassColors.TRANSPARENT)
-            background = checkMarkDrawable(context, on)
-        }
-
-        val iconSize = GlassColors.dp(context, 26)
-        fun setItem(app: CarAppCatalog.App, shown: Boolean) {
-            state[app.packageName] = shown
-            onSetShown(app, shown)
-        }
-        var refreshCategoryMarks: () -> Unit = {}
-        fun rebuildList() {
-            shell.body.removeAllViews()
-            apps.forEach { app ->
-                val shown = state[app.packageName] ?: false
-                val cb = checkbox(shown)
-                val row = LinearLayout(context).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(
-                        GlassColors.dp(context, 4), GlassColors.dp(context, 6),
-                        GlassColors.dp(context, 4), GlassColors.dp(context, 6),
-                    )
-                    setBackgroundResource(GlassColors.btnSecondary())
-                    isClickable = true
-                    isFocusable = true
-                }
-                row.addView(ImageView(context).apply {
-                    setImageDrawable(CarAppCatalog.icon(context, app, iconSize))
-                    setPadding(0, 0, GlassColors.dp(context, 10), 0)
-                }, LinearLayout.LayoutParams(iconSize + GlassColors.dp(context, 10), iconSize))
-                row.addView(TextView(context).apply {
-                    text = app.label
-                    setTextColor(GlassColors.TEXT_PRIMARY)
-                    textSize = ShellType.LABEL
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(cb, LinearLayout.LayoutParams(GlassColors.dp(context, 20), GlassColors.dp(context, 20)))
-                row.setOnClickListener {
-                    setItem(app, !(state[app.packageName] ?: false))
-                    rebuildList()
-                    shell.ready()
-                }
-                row.minimumHeight = LayoutMetrics.rowMinH(context)
-                shell.body.addView(row, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                ).apply { bottomMargin = GlassColors.dp(context, 4) })
-            }
-            refreshCategoryMarks()
-        }
-        rebuildList()
-
-        val bottom = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
+        val hidden = hiddenPackages.toMutableSet()
+        val marks = mutableMapOf<String, TextView>()
         val categoryMarks = mutableListOf<Pair<TextView, () -> Boolean>>()
         fun paintMark(cb: TextView, on: Boolean) {
             cb.text = if (on) "✓" else ""
             cb.setTextColor(if (on) GlassColors.NAV_SELECTED_TEXT else GlassColors.TRANSPARENT)
             cb.background = checkMarkDrawable(context, on)
         }
-        refreshCategoryMarks = {
+
+        fun checkbox(on: Boolean): TextView = TextView(context).apply {
+            gravity = Gravity.CENTER
+            textSize = ShellType.CAPTION
+            paintMark(this, on)
+        }
+
+        fun update(items: List<CarAppCatalog.App>, shown: Boolean) {
+            for (item in items) {
+                val pkg = item.packageName
+                val changed = if (shown) hidden.remove(pkg) else hidden.add(pkg)
+                if (changed) marks[pkg]?.let { paintMark(it, shown) }
+            }
             categoryMarks.forEach { (cb, on) -> paintMark(cb, on()) }
+            onHiddenChanged(hidden.toSet())
+        }
+
+        val iconSize = GlassColors.dp(context, 26)
+        apps.forEach { app ->
+            val cb = checkbox(app.packageName !in hidden)
+            marks[app.packageName] = cb
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(
+                    GlassColors.dp(context, 4), GlassColors.dp(context, 6),
+                    GlassColors.dp(context, 4), GlassColors.dp(context, 6),
+                )
+                setBackgroundResource(GlassColors.btnSecondary())
+                isClickable = true
+                isFocusable = true
+            }
+            row.addView(ImageView(context).apply {
+                setImageDrawable(CarAppCatalog.icon(context, app, iconSize))
+                setPadding(0, 0, GlassColors.dp(context, 10), 0)
+            }, LinearLayout.LayoutParams(iconSize + GlassColors.dp(context, 10), iconSize))
+            row.addView(TextView(context).apply {
+                text = app.label
+                setTextColor(GlassColors.TEXT_PRIMARY)
+                textSize = ShellType.LABEL
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(cb, LinearLayout.LayoutParams(GlassColors.dp(context, 20), GlassColors.dp(context, 20)))
+            row.setOnClickListener {
+                update(listOf(app), app.packageName in hidden)
+            }
+            row.minimumHeight = LayoutMetrics.rowMinH(context)
+            shell.body.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = GlassColors.dp(context, 4) })
+        }
+
+        val bottom = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         fun addCategoryToggle(catSystem: Boolean, name: String) {
-            val catApps = apps.filter { isSystem(it) == catSystem }
-            fun allOn() = catApps.isNotEmpty() && catApps.all { state[it.packageName] == true }
+            val catApps = apps.filter { it.isSystem == catSystem }
+            fun allOn() = catApps.isNotEmpty() && catApps.all { it.packageName !in hidden }
             val cb = checkbox(allOn())
             categoryMarks.add(cb to { allOn() })
             val cell = LinearLayout(context).apply {
@@ -934,10 +926,7 @@ object DiPlayDialog {
             })
             cell.setOnClickListener {
                 if (catApps.isEmpty()) return@setOnClickListener
-                val targetOn = !allOn()
-                catApps.forEach { setItem(it, targetOn) }
-                rebuildList()
-                shell.ready()
+                update(catApps, !allOn())
             }
             bottom.addView(cell)
         }
@@ -949,6 +938,7 @@ object DiPlayDialog {
         shell.setFooter(bottom)
         shell.ready()
         show(d, shell.panel)
+        return d
     }
 
     /** Long read-only text (license, diagnostics snapshot) with close. */
@@ -1198,6 +1188,7 @@ class ProgressRing(context: Context) : View(context) {
         strokeWidth = stroke
         color = GlassColors.DIVIDER
     }
+    private val oval = android.graphics.RectF()
     private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = stroke
@@ -1230,7 +1221,7 @@ class ProgressRing(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, r, track)
         // API 19 只有 RectF 版的 drawArc；float 版（left,top,right,bottom,...）自 API 21 才提供，
         // 车机(API19)会抛 NoSuchMethodError，因此必须用 RectF 重载。
-        val oval = android.graphics.RectF(cx - r, cy - r, cx + r, cy + r)
+        oval.set(cx - r, cy - r, cx + r, cy + r)
         canvas.drawArc(oval, -90f, 270f, false, arc)
     }
 }

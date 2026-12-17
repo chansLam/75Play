@@ -1,8 +1,8 @@
 package com.shihab.diplay.media
 
-import android.graphics.SurfaceTexture
-import android.view.Surface
 import org.junit.Assert.*
+import org.junit.After
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -13,11 +13,22 @@ import kotlin.concurrent.thread
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
 class AndroidMediaSinkDetachTest {
+    @get:Rule val testSurfaces = TestSurfaces()
+
+    private val sinks = mutableListOf<AndroidMediaSink>()
+
+    @After fun releaseSinks() {
+        sinks.forEach {
+            it.close()
+            it.awaitVideoReleased(5000)
+        }
+    }
+
     private val predicted = byteArrayOf(0, 0, 0, 1, 0x41, 1)
 
     @Test fun aDetachIsConfirmedWhileFramesAreQueued() {
-        val surface = Surface(SurfaceTexture(0))
-        val sink = AndroidMediaSink(surface = surface, videoPacingDelayMillis = 90)
+        val surface = testSurfaces.create()
+        val sink = AndroidMediaSink(surface = surface, videoPacingDelayMillis = 90).also { sinks.add(it) }
         repeat(50) { sink.onVideoFrame(110, predicted, it * 16_666_667L + 1, System.nanoTime()) }
         val started = System.nanoTime()
         assertTrue(sink.beginSurfaceDetach(surface, parkMain = true).await())
@@ -26,8 +37,8 @@ class AndroidMediaSinkDetachTest {
     }
 
     @Test fun aDetachAfterTheDecoderShutDownReturnsAtOnce() {
-        val surface = Surface(SurfaceTexture(0))
-        val sink = AndroidMediaSink(surface = surface)
+        val surface = testSurfaces.create()
+        val sink = AndroidMediaSink(surface = surface).also { sinks.add(it) }
         sink.onVideoFrame(110, predicted)
         sink.onScreenStreamActive(110, false) // closes that stream's decoder worker
         assertTrue(sink.beginSurfaceDetach(surface, parkMain = true).await())
@@ -37,7 +48,7 @@ class AndroidMediaSinkDetachTest {
 
     @Test fun pacedFramesFromAReplacedAndANewStreamThreadDoNotRace() {
         // Callbacks of a replaced stream can overlap its successor's; pacing state lives on the worker.
-        val sink = AndroidMediaSink(videoPacingDelayMillis = 90)
+        val sink = AndroidMediaSink(videoPacingDelayMillis = 90).also { sinks.add(it) }
         val failures = ConcurrentLinkedQueue<String>()
         sink.setVideoDiagnosticHandler(110) { if ("failed" in it) failures += it }
         val errors = ConcurrentLinkedQueue<Throwable>()

@@ -8,7 +8,7 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.wifi.SupplicantState
-import android.net.wifi.WifiManager
+import com.shihab.diplay.network.applicationWifiManager
 import android.telephony.PhoneStateListener
 import android.telephony.ServiceState
 import android.telephony.SignalStrength
@@ -188,7 +188,7 @@ class ShellStatusProbe(context: Context) {
     @SuppressLint("MissingPermission")
     private fun readWifi(): WifiRead {
         if (!granted(Manifest.permission.ACCESS_WIFI_STATE)) return WifiRead(false, false, 0)
-        val wifi = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return WifiRead(false, false, 0)
+        val wifi = app.applicationWifiManager() ?: return WifiRead(false, false, 0)
         val on = runCatching { @Suppress("DEPRECATION") wifi.isWifiEnabled }.getOrDefault(false)
         if (!on) return WifiRead(false, false, 0)
         val info = runCatching { wifi.connectionInfo }.getOrNull()
@@ -215,7 +215,7 @@ class ShellStatusProbe(context: Context) {
 
     @SuppressLint("MissingPermission")
     private fun profileConnected(adapter: BluetoothAdapter, profile: Int): Boolean =
-        runCatching { adapter.getProfileConnectionState(profile) == BluetoothProfile.STATE_CONNECTED }.getOrDefault(false)
+        runCatching { adapter.getProfileConnectionState(profile) == BluetoothAdapter.STATE_CONNECTED }.getOrDefault(false)
 
     private fun granted(permission: String): Boolean =
         app.checkCallingOrSelfPermission(permission) == PackageManager.PERMISSION_GRANTED

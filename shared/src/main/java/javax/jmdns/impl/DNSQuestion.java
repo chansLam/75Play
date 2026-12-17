@@ -74,7 +74,7 @@ public class DNSQuestion extends DNSEntry {
 
         @Override
         public boolean iAmTheOnlyOne(JmDNSImpl jmDNSImpl) {
-            String name = this.getName().toLowerCase();
+            String name = this.getName().toLowerCase(java.util.Locale.ROOT);
             return jmDNSImpl.getLocalHost().getName().equals(name) || jmDNSImpl.getServices().containsKey(name);
         }
 
@@ -99,7 +99,7 @@ public class DNSQuestion extends DNSEntry {
 
         @Override
         public boolean iAmTheOnlyOne(JmDNSImpl jmDNSImpl) {
-            String name = this.getName().toLowerCase();
+            String name = this.getName().toLowerCase(java.util.Locale.ROOT);
             return jmDNSImpl.getLocalHost().getName().equals(name) || jmDNSImpl.getServices().containsKey(name);
         }
 
@@ -165,7 +165,7 @@ public class DNSQuestion extends DNSEntry {
         @Override
         public void addAnswers(JmDNSImpl jmDNSImpl, Set<DNSRecord> answers) {
             if (this.processHostMatch(jmDNSImpl, answers)) return;
-            String lowerCaseName = this.getName().toLowerCase();
+            String lowerCaseName = this.getName().toLowerCase(java.util.Locale.ROOT);
             // Service type request
             if (jmDNSImpl.getServiceTypes().containsKey(lowerCaseName)) {
                 DNSQuestion question = new Pointer(this.getName(), DNSRecordType.TYPE_PTR, this.getRecordClass(), this.isUnique());
@@ -178,7 +178,7 @@ public class DNSQuestion extends DNSEntry {
 
         @Override
         public boolean iAmTheOnlyOne(JmDNSImpl jmDNSImpl) {
-            String name = this.getName().toLowerCase();
+            String name = this.getName().toLowerCase(java.util.Locale.ROOT);
             return jmDNSImpl.getLocalHost().getName().equals(name) || jmDNSImpl.getServices().containsKey(name);
         }
 
@@ -194,12 +194,12 @@ public class DNSQuestion extends DNSEntry {
 
         @Override
         public void addAnswers(JmDNSImpl jmDNSImpl, Set<DNSRecord> answers) {
-            this.addAnswersForServiceInfo(jmDNSImpl, answers, (ServiceInfoImpl) jmDNSImpl.getServices().get(this.getName().toLowerCase()));
+            this.addAnswersForServiceInfo(jmDNSImpl, answers, (ServiceInfoImpl) jmDNSImpl.getServices().get(this.getName().toLowerCase(java.util.Locale.ROOT)));
         }
 
         @Override
         public boolean iAmTheOnlyOne(JmDNSImpl jmDNSImpl) {
-            String name = this.getName().toLowerCase();
+            String name = this.getName().toLowerCase(java.util.Locale.ROOT);
             return jmDNSImpl.getLocalHost().getName().equals(name) || jmDNSImpl.getServices().containsKey(name);
         }
 
@@ -222,7 +222,7 @@ public class DNSQuestion extends DNSEntry {
         @Override
         public void addAnswers(JmDNSImpl jmDNSImpl, Set<DNSRecord> answers) {
             if (this.processHostMatch(jmDNSImpl, answers)) return;
-            String lowerCaseName = this.getName().toLowerCase();
+            String lowerCaseName = this.getName().toLowerCase(java.util.Locale.ROOT);
             // Service type request
             if (jmDNSImpl.getServiceTypes().containsKey(lowerCaseName)) {
                 DNSQuestion question = new Pointer(this.getName(), DNSRecordType.TYPE_PTR, this.getRecordClass(), this.isUnique());
@@ -237,7 +237,7 @@ public class DNSQuestion extends DNSEntry {
 
         @Override
         public boolean iAmTheOnlyOne(JmDNSImpl jmDNSImpl) {
-            String name = this.getName().toLowerCase();
+            String name = this.getName().toLowerCase(java.util.Locale.ROOT);
             return jmDNSImpl.getLocalHost().getName().equals(name) || jmDNSImpl.getServices().containsKey(name);
         }
 

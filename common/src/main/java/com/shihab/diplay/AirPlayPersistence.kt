@@ -1,6 +1,8 @@
 package com.shihab.diplay
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
 import com.shihab.diplay.airplay.AirPlayDisplaySettings
 import com.shihab.diplay.airplay.AirPlayPhysicalSizeBasis
 import com.shihab.diplay.airplay.CarPlayDisplayScale
@@ -29,7 +31,7 @@ object AirPlayPersistence {
     /** 0 uses usage-based routing; 1–20 select stream types supported by the head unit. */
     val AUDIO_CHANNELS = 0..20
 
-    /** CS75 Plus：媒体在音频流 3，导航播报在音频流 10。通话也走 10：流 0 只有蓝牙通话才出声。 */
+    /** CS75 Plus：媒体在音频流 3，导航播报在音频流 10。 */
     const val DEFAULT_MEDIA_AUDIO_CHANNEL = 3
     const val DEFAULT_NAVIGATION_AUDIO_CHANNEL = 10
     /** CS75 Plus 可选择帧率上限：设置页只提供 15/30。 */
@@ -38,13 +40,14 @@ object AirPlayPersistence {
     /** 通话默认走车机实际能出声的通知声道 5；流 0 只有蓝牙 HFP 通话才出声，流 10 是导航。 */
     const val DEFAULT_CALL_AUDIO_CHANNEL = 5
     private const val PREFS = "xcertplay_airplay"
+    private fun preferences(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     /**
      * Opens the session prefs once so a burst of [load*] calls on Host create/resume does not
      * each pay the first SharedPreferences XML parse on KitKat's main thread.
      */
     fun warm(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
     }
     private const val KEY_IDENT_PRIVATE = "identity_private"
     private const val KEY_IDENT_PUBLIC = "identity_public"
@@ -113,91 +116,84 @@ object AirPlayPersistence {
     /** Show the floating ball (tap=Back via the assist-back accessibility service,
      * long-press=return to the shell) when leaving CarPlay. Enabled by default. */
     fun loadFloatingBallEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean("floating_ball_enabled", true)
 
     fun saveFloatingBallEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean("floating_ball_enabled", enabled).apply()
+        preferences(context).edit { putBoolean("floating_ball_enabled", enabled) }
     }
 
     /** Generic steering-wheel map. Off uses this car's built-in wheel names. */
     fun loadGenericSwcEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_GENERIC_SWC_ENABLED, false)
 
     fun saveGenericSwcEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_GENERIC_SWC_ENABLED, enabled).apply()
+        preferences(context).edit { putBoolean(KEY_GENERIC_SWC_ENABLED, enabled) }
     }
 
     fun loadGenericSwcBindings(context: Context): Map<GenericSwcAction, GenericSwcCode> =
         GenericSwcMap.decode(
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            preferences(context)
                 .getString(KEY_GENERIC_SWC_BINDINGS, ""),
         )
 
     fun saveGenericSwcBindings(context: Context, bindings: Map<GenericSwcAction, GenericSwcCode>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_GENERIC_SWC_BINDINGS, GenericSwcMap.encode(bindings)).apply()
+        preferences(context).edit { putString(KEY_GENERIC_SWC_BINDINGS, GenericSwcMap.encode(bindings)) }
     }
 
     fun loadAmbientDelaySeconds(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt("ambient_delay_seconds", 2).coerceIn(0, 60)
 
     fun saveAmbientDelaySeconds(context: Context, seconds: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt("ambient_delay_seconds", seconds.coerceIn(0, 60)).apply()
+        preferences(context).edit { putInt("ambient_delay_seconds", seconds.coerceIn(0, 60)) }
     }
 
     fun loadDisplayScalePercent(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt("display_scale_percent", loadDisplayScaleTenths(context) * 10)
             .coerceIn(CarPlayDisplayScale.MIN_PERCENT, CarPlayDisplayScale.MAX_PERCENT)
 
     fun saveDisplayScalePercent(context: Context, percent: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(
+        preferences(context).edit {
+            putInt(
                 "display_scale_percent",
                 percent.coerceIn(CarPlayDisplayScale.MIN_PERCENT, CarPlayDisplayScale.MAX_PERCENT),
-            ).apply()
+            )
+        }
     }
     fun loadDisplayScaleTenths(context: Context): Int {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         return CarPlayDisplayScale.sanitize(
             prefs.getInt(KEY_DISPLAY_SCALE_TENTHS, CarPlayDisplayScale.DEFAULT_TENTHS),
         )
     }
 
     fun saveDisplayScaleTenths(context: Context, tenths: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_DISPLAY_SCALE_TENTHS, CarPlayDisplayScale.sanitize(tenths))
-            .apply()
+        preferences(context).edit { putInt(KEY_DISPLAY_SCALE_TENTHS, CarPlayDisplayScale.sanitize(tenths)) }
     }
 
     fun loadCallSpeakerphone(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CALL_SPEAKERPHONE, false)
+        preferences(context).getBoolean(KEY_CALL_SPEAKERPHONE, false)
 
     fun saveCallSpeakerphone(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CALL_SPEAKERPHONE, enabled).apply()
+        preferences(context).edit { putBoolean(KEY_CALL_SPEAKERPHONE, enabled) }
     }
 
     /** Optional three-finger upward reveal; does not alter the saved bar visibility preference. */
     fun loadTemporarySystemBars(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_TEMPORARY_SYSTEM_BARS, false)
 
     fun saveUiScalePercent(context: Context, percent: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_UI_SCALE_PERCENT, CarPlayUiScale.sanitize(percent))
-            .apply()
+        preferences(context).edit { putInt(KEY_UI_SCALE_PERCENT, CarPlayUiScale.sanitize(percent)) }
     }
 
     fun loadNavigationStreamType(context: Context): Int {
         val defaultStream = if (CarHotspotSetup.isBydHeadUnit(context)) 14 else android.media.AudioManager.STREAM_MUSIC
-        val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt(KEY_NAVIGATION_STREAM_TYPE, defaultStream)
+        val saved = preferences(context)
+            .channelInt(KEY_NAVIGATION_STREAM_TYPE, defaultStream)
         return if (!CarHotspotSetup.isBydHeadUnit(context) && saved == 14) {
             android.media.AudioManager.STREAM_MUSIC
         } else {
@@ -206,106 +202,96 @@ object AirPlayPersistence {
     }
 
     fun saveNavigationStreamType(context: Context, streamType: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_NAVIGATION_STREAM_TYPE, streamType)
-            .apply()
+        preferences(context).edit { putInt(KEY_NAVIGATION_STREAM_TYPE, streamType) }
     }
 
     fun loadCustomBluetoothMac(context: Context): String? =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_CUSTOM_BLUETOOTH_MAC, null)?.takeIf { it.isNotBlank() }
 
     fun loadAudioFocusAutoYield(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_AUDIO_FOCUS_AUTO_YIELD, true)
 
     fun saveAudioFocusAutoYield(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_AUDIO_FOCUS_AUTO_YIELD, enabled)
-            .apply()
+        preferences(context).edit { putBoolean(KEY_AUDIO_FOCUS_AUTO_YIELD, enabled) }
+    }
+
+    // Older builds can leave a value of the wrong type. Never rewrite preferences from a reader.
+    private fun SharedPreferences.channelInt(key: String, fallback: Int): Int =
+        try {
+            getInt(key, fallback)
+        } catch (_: ClassCastException) {
+            fallback
+        }
+
+    private fun loadChannel(context: Context, key: String, default: Int, invalid: Int = 0): Int {
+        val prefs = preferences(context)
+        val source = if (key == KEY_NAVIGATION_AUDIO_CHANNEL && !prefs.contains(key)) {
+            KEY_NAVIGATION_STREAM_TYPE
+        } else key
+        return prefs.channelInt(source, default).takeIf { it in AUDIO_CHANNELS } ?: invalid
+    }
+
+    private fun saveChannel(context: Context, key: String, channel: Int, invalid: Int = 0) {
+        preferences(context).edit { putInt(key, channel.takeIf { it in AUDIO_CHANNELS } ?: invalid) }
     }
 
     fun loadMediaAudioChannel(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt(KEY_MEDIA_AUDIO_CHANNEL, DEFAULT_MEDIA_AUDIO_CHANNEL)
-            .takeIf { it in AUDIO_CHANNELS } ?: 0
+        loadChannel(context, KEY_MEDIA_AUDIO_CHANNEL, DEFAULT_MEDIA_AUDIO_CHANNEL)
 
-    fun saveMediaAudioChannel(context: Context, channel: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_MEDIA_AUDIO_CHANNEL, channel.takeIf { it in AUDIO_CHANNELS } ?: 0)
-            .apply()
-    }
+    fun saveMediaAudioChannel(context: Context, channel: Int) =
+        saveChannel(context, KEY_MEDIA_AUDIO_CHANNEL, channel)
 
-    fun loadNavigationAudioChannel(context: Context): Int {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        // Inherit the legacy value only when the new key is absent.
-        return prefs.getInt(
-            KEY_NAVIGATION_AUDIO_CHANNEL,
-            prefs.getInt(KEY_NAVIGATION_STREAM_TYPE, DEFAULT_NAVIGATION_AUDIO_CHANNEL),
-        )
-            .takeIf { it in AUDIO_CHANNELS } ?: 0
-    }
+    fun loadNavigationAudioChannel(context: Context): Int =
+        loadChannel(context, KEY_NAVIGATION_AUDIO_CHANNEL, DEFAULT_NAVIGATION_AUDIO_CHANNEL)
 
-    fun saveNavigationAudioChannel(context: Context, channel: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_NAVIGATION_AUDIO_CHANNEL, channel.takeIf { it in AUDIO_CHANNELS } ?: 0)
-            .apply()
-    }
+    fun saveNavigationAudioChannel(context: Context, channel: Int) =
+        saveChannel(context, KEY_NAVIGATION_AUDIO_CHANNEL, channel)
 
+    // An explicit 0 selects voice call. Missing or invalid settings use the audible stream 5.
     fun loadCallAudioChannel(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            // Stream 0 is STREAM_VOICE_CALL. On this head unit it reaches the cabin speakers only
-            // while Bluetooth hands-free is up. USB and wireless-without-Bluetooth deliver the
-            // call as RTP, so the default uses notification stream 5, which is audible here.
-            .getInt(KEY_CALL_AUDIO_CHANNEL, DEFAULT_CALL_AUDIO_CHANNEL)
-            .takeIf { it in AUDIO_CHANNELS } ?: DEFAULT_CALL_AUDIO_CHANNEL
+        loadChannel(context, KEY_CALL_AUDIO_CHANNEL, DEFAULT_CALL_AUDIO_CHANNEL, DEFAULT_CALL_AUDIO_CHANNEL)
 
-    fun saveCallAudioChannel(context: Context, channel: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_CALL_AUDIO_CHANNEL, channel.takeIf { it in AUDIO_CHANNELS } ?: DEFAULT_CALL_AUDIO_CHANNEL)
-            .apply()
-    }
+    fun saveCallAudioChannel(context: Context, channel: Int) =
+        saveChannel(context, KEY_CALL_AUDIO_CHANNEL, channel, DEFAULT_CALL_AUDIO_CHANNEL)
 
     fun loadWirelessEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_WIRELESS_ENABLED, true)
 
     fun saveWirelessEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_WIRELESS_ENABLED, enabled)
-            .apply()
+        preferences(context).edit { putBoolean(KEY_WIRELESS_ENABLED, enabled) }
     }
 
     fun loadMfiTarget(context: Context): MfiTarget {
-        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = preferences(context)
             .getString(KEY_MFI_TARGET, null)
         return MfiTarget.entries.firstOrNull { it.name == stored } ?: MfiTarget.LOCAL
     }
 
     fun saveMfiTarget(context: Context, target: MfiTarget) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MFI_TARGET, target.name)
-            .apply()
+        preferences(context).edit { putString(KEY_MFI_TARGET, target.name) }
     }
 
     fun loadMfiI2cPath(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_MFI_I2C_PATH, null)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_MFI_I2C_PATH
 
     fun loadRemoteMfiServer(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_REMOTE_MFI_SERVER, null)
             .orEmpty()
 
     fun loadRemoteMfiToken(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_REMOTE_MFI_TOKEN, null)
             .orEmpty()
 
     fun loadWirelessHotspotMode(context: Context): WirelessHotspotMode {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         val stored = prefs.getString(KEY_WIRELESS_HOTSPOT_MODE, null)
         // LocalOnlyHotspot was an Android 8+ mode. Migrate its old persisted value to the
         // car hotspot before resolving the API 19-only mode enum.
@@ -316,74 +302,81 @@ object AirPlayPersistence {
     }
 
     fun saveWirelessHotspotMode(context: Context, mode: WirelessHotspotMode) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_WIRELESS_HOTSPOT_MODE, mode.name)
-            .apply()
+        preferences(context).edit { putString(KEY_WIRELESS_HOTSPOT_MODE, mode.name) }
     }
 
     fun loadWifiP2pPreferredChannel(context: Context): Int = runCatching {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt(KEY_WIFI_P2P_PREFERRED_CHANNEL, WifiP2pChannels.AUTO)
             .takeIf(WifiP2pChannels::isValid) ?: WifiP2pChannels.AUTO
     }.getOrDefault(WifiP2pChannels.AUTO)
 
     fun saveWifiP2pPreferredChannel(context: Context, channel: Int) {
         require(WifiP2pChannels.isValid(channel))
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_WIFI_P2P_PREFERRED_CHANNEL, channel).apply()
+        preferences(context).edit { putInt(KEY_WIFI_P2P_PREFERRED_CHANNEL, channel) }
     }
 
     fun loadExistingWifiSsid(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString("existing_wifi_ssid", "").orEmpty()
 
     fun loadExistingWifiPassphrase(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString("existing_wifi_passphrase", "").orEmpty().trim('"')
 
+    /** null means unknown. An explicitly saved empty password means an open network. */
+    internal fun passwordForWifi(context: Context, ssid: String): String? {
+        if (ssid.isBlank() || ssid != loadExistingWifiSsid(context)) return null
+        return preferences(context)
+            .getString("existing_wifi_passphrase", null)?.trim('"')
+    }
+
+    internal fun forgetFailedWifiPassword(context: Context, ssid: String, attempted: String) {
+        if (passwordForWifi(context, ssid) == attempted) {
+            preferences(context).edit { remove("existing_wifi_passphrase") }
+        }
+    }
+
     fun saveExistingWifiCredentials(context: Context, ssid: String, passphrase: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString("existing_wifi_ssid", ssid)
-            .putString("existing_wifi_passphrase", passphrase.trim('"')).apply()
+        preferences(context).edit {
+            putString("existing_wifi_ssid", ssid)
+            putString("existing_wifi_passphrase", passphrase.trim('"'))
+        }
     }
 
     fun loadManualHotspotSsid(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_MANUAL_HOTSPOT_SSID, null)
             .orEmpty()
 
     fun saveManualHotspotSsid(context: Context, ssid: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MANUAL_HOTSPOT_SSID, ssid)
-            .apply()
+        preferences(context).edit { putString(KEY_MANUAL_HOTSPOT_SSID, ssid) }
     }
 
     fun loadManualHotspotPassphrase(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_MANUAL_HOTSPOT_PASSPHRASE, null)
             .orEmpty()
             .trim('"')
 
     fun saveManualHotspotPassphrase(context: Context, passphrase: String) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MANUAL_HOTSPOT_PASSPHRASE, passphrase.trim('"'))
-            .apply()
+        preferences(context).edit { putString(KEY_MANUAL_HOTSPOT_PASSPHRASE, passphrase.trim('"')) }
     }
 
     fun loadManualHotspotBand(context: Context): ManualHotspotBand {
-        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = preferences(context)
             .getString(KEY_MANUAL_HOTSPOT_BAND, null)
         return ManualHotspotBand.entries.firstOrNull { it.name == stored }
             ?: ManualHotspotBand.AUTO
     }
 
     fun loadManualHotspotChannel(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt(KEY_MANUAL_HOTSPOT_CHANNEL, 0)
             .coerceIn(0, 196)
 
     fun loadManualHotspotSecurity(context: Context): ManualHotspotSecurity {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         val stored = prefs.getString(KEY_MANUAL_HOTSPOT_SECURITY, null)
         return ManualHotspotSecurity.entries.firstOrNull { it.name == stored }
             ?: if (loadManualHotspotPassphrase(context).isEmpty()) {
@@ -394,69 +387,61 @@ object AirPlayPersistence {
     }
 
     fun saveManualHotspotSecurity(context: Context, security: ManualHotspotSecurity) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MANUAL_HOTSPOT_SECURITY, security.name)
-            .apply()
+        preferences(context).edit { putString(KEY_MANUAL_HOTSPOT_SECURITY, security.name) }
     }
 
     fun loadDebugLogsEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_DEBUG_LOGS_ENABLED, false)
 
     fun saveDebugLogsEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_DEBUG_LOGS_ENABLED, enabled)
-            .apply()
+        preferences(context).edit { putBoolean(KEY_DEBUG_LOGS_ENABLED, enabled) }
     }
 
     fun loadAutoStartOnBoot(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_AUTO_START_ON_BOOT, true)
 
     fun saveAutoStartOnBoot(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_AUTO_START_ON_BOOT, enabled)
-            .apply()
+        preferences(context).edit { putBoolean(KEY_AUTO_START_ON_BOOT, enabled) }
     }
 
     fun loadLocationReportingEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             // Default on for Changan head units so iPhone navigation can use the car GPS.
             .getBoolean(KEY_LOCATION_REPORTING_ENABLED, true)
 
     fun loadManufacturer(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_MANUFACTURER, null)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_MANUFACTURER
 
     fun loadModel(context: Context): String =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getString(KEY_MODEL, null)
             ?.takeIf { it.isNotBlank() }
             ?: DEFAULT_MODEL
 
     fun loadAmbientLightThreshold(context: Context): AmbientLightThreshold = AmbientLightThreshold.fromStored(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt(KEY_AMBIENT_LUX_THRESHOLD, AmbientLightThreshold.DEFAULT_LUX),
     )
 
     fun saveAmbientLightThreshold(context: Context, threshold: AmbientLightThreshold) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_AMBIENT_LUX_THRESHOLD, threshold.lux).apply()
+        preferences(context).edit { putInt(KEY_AMBIENT_LUX_THRESHOLD, threshold.lux) }
     }
 
     fun loadCarPlayNightMode(context: Context): CarPlayNightMode = CarPlayNightMode.fromKey(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CARPLAY_NIGHT_MODE, null),
+        preferences(context).getString(KEY_CARPLAY_NIGHT_MODE, null),
     )
 
     fun saveCarPlayNightMode(context: Context, mode: CarPlayNightMode) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_CARPLAY_NIGHT_MODE, mode.key).apply()
+        preferences(context).edit { putString(KEY_CARPLAY_NIGHT_MODE, mode.key) }
     }
 
     fun loadCarPlayNightSchedule(context: Context): CarPlayNightSchedule {
-        val preferences = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val preferences = preferences(context)
         val defaults = CarPlayNightSchedule()
         val start = preferences.getInt(KEY_CARPLAY_NIGHT_START, defaults.startMinute)
         val end = preferences.getInt(KEY_CARPLAY_NIGHT_END, defaults.endMinute)
@@ -467,83 +452,82 @@ object AirPlayPersistence {
     }
 
     fun saveCarPlayNightSchedule(context: Context, schedule: CarPlayNightSchedule) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_CARPLAY_NIGHT_START, schedule.startMinute)
-            .putInt(KEY_CARPLAY_NIGHT_END, schedule.endMinute)
-            .apply()
+        preferences(context).edit {
+            putInt(KEY_CARPLAY_NIGHT_START, schedule.startMinute)
+            putInt(KEY_CARPLAY_NIGHT_END, schedule.endMinute)
+        }
     }
 
     fun loadFps(context: Context): Int = AirPlayDisplaySettings.sanitizeFps(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             // Keep in sync with AirPlayDisplaySettings.DEFAULT_FPS (30).
             .getInt(KEY_FPS, AirPlayDisplaySettings.DEFAULT_FPS),
     ).coerceAtMost(MAX_SELECTABLE_FPS)
 
     fun loadMediaBufferMillis(context: Context): Int = com.shihab.diplay.media.MediaAudioBuffer.sanitize(
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt(KEY_MEDIA_BUFFER_MS, com.shihab.diplay.media.MediaAudioBuffer.DEFAULT_MILLIS),
     )
 
     /** CarPlay's buffered music (Apple Music sends ahead over TCP); off by default, applies at reconnect. */
     fun loadMainBufferedAudio(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MAIN_BUFFERED_AUDIO, false)
+        preferences(context).getBoolean(KEY_MAIN_BUFFERED_AUDIO, false)
 
     fun saveMainBufferedAudio(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_MAIN_BUFFERED_AUDIO, enabled).apply()
+        preferences(context).edit { putBoolean(KEY_MAIN_BUFFERED_AUDIO, enabled) }
     }
 
     fun loadSmoothVideo(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_SMOOTH_VIDEO, false)
+        preferences(context).getBoolean(KEY_SMOOTH_VIDEO, false)
 
     fun saveSmoothVideo(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_SMOOTH_VIDEO, enabled).apply()
+        preferences(context).edit { putBoolean(KEY_SMOOTH_VIDEO, enabled) }
     }
 
     fun saveMediaBufferMillis(context: Context, millis: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_MEDIA_BUFFER_MS, com.shihab.diplay.media.MediaAudioBuffer.sanitize(millis)).apply()
+        preferences(context).edit { putInt(KEY_MEDIA_BUFFER_MS, com.shihab.diplay.media.MediaAudioBuffer.sanitize(millis)) }
     }
 
     /** DiPlay's own experimental echo canceller on CarPlay call audio; opt-in, applies at reconnect. */
     fun loadCallEchoCancellation(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_CALL_ECHO_CANCELLATION, false)
+        preferences(context).getBoolean(KEY_CALL_ECHO_CANCELLATION, false)
 
     fun saveCallEchoCancellation(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_CALL_ECHO_CANCELLATION, enabled).apply()
+        preferences(context).edit { putBoolean(KEY_CALL_ECHO_CANCELLATION, enabled) }
     }
 
     fun saveFps(context: Context, fps: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_FPS, AirPlayDisplaySettings.sanitizeFps(fps).coerceAtMost(MAX_SELECTABLE_FPS))
-            .apply()
+        preferences(context).edit {
+            putInt(KEY_FPS, AirPlayDisplaySettings.sanitizeFps(fps).coerceAtMost(MAX_SELECTABLE_FPS))
+        }
     }
 
     fun loadWidthPhysicalMm(context: Context): Int =
         AirPlayDisplaySettings.sanitizeWidthPhysicalMm(
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(
+            preferences(context).getInt(
                 KEY_WIDTH_PHYSICAL_MM,
                 com.shihab.diplay.airplay.CarPlaySize.DEFAULT.widthMillimeters,
             ),
         )
 
     fun saveWidthPhysicalMm(context: Context, widthPhysicalMm: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(
+        preferences(context).edit {
+            putInt(
                 KEY_WIDTH_PHYSICAL_MM,
                 AirPlayDisplaySettings.sanitizeWidthPhysicalMm(widthPhysicalMm),
             )
-            .apply()
+        }
     }
 
     fun loadPhysicalSizeBasis(context: Context): AirPlayPhysicalSizeBasis {
-        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val stored = preferences(context)
             .getString(KEY_PHYSICAL_SIZE_BASIS, null)
         return AirPlayPhysicalSizeBasis.entries.firstOrNull { it.name == stored }
             ?: AirPlayDisplaySettings.DEFAULT_PHYSICAL_SIZE_BASIS
     }
 
     fun loadMaximumDetectedDisplay(context: Context): Pair<Int, Int> {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         return prefs.getInt(KEY_MAX_DETECTED_WIDTH, 0) to
             prefs.getInt(KEY_MAX_DETECTED_HEIGHT, 0)
     }
@@ -553,50 +537,45 @@ object AirPlayPersistence {
         widthPixels: Int,
         heightPixels: Int,
     ) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_MAX_DETECTED_WIDTH, widthPixels.coerceAtLeast(0))
-            .putInt(KEY_MAX_DETECTED_HEIGHT, heightPixels.coerceAtLeast(0))
-            .apply()
+        preferences(context).edit {
+            putInt(KEY_MAX_DETECTED_WIDTH, widthPixels.coerceAtLeast(0))
+            putInt(KEY_MAX_DETECTED_HEIGHT, heightPixels.coerceAtLeast(0))
+        }
     }
 
     /** Fingers for the swipe-down that opens settings; some head units reserve three. */
     fun loadSettingsGestureFingers(context: Context): Int =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getInt(KEY_SETTINGS_GESTURE_FINGERS, 3).coerceIn(2, 4)
 
     fun saveSettingsGestureFingers(context: Context, fingers: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_SETTINGS_GESTURE_FINGERS, fingers.coerceIn(2, 4)).apply()
+        preferences(context).edit { putInt(KEY_SETTINGS_GESTURE_FINGERS, fingers.coerceIn(2, 4)) }
     }
 
     fun loadRightHandDrive(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_RIGHT_HAND_DRIVE, false)
 
     fun loadHarmanFullscreen(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_HARMAN_FULLSCREEN, false)
 
     fun saveHarmanFullscreen(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_HARMAN_FULLSCREEN, enabled)
-            .apply()
+        preferences(context).edit { putBoolean(KEY_HARMAN_FULLSCREEN, enabled) }
     }
 
     fun loadSafeAreaDrawOutside(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        preferences(context)
             .getBoolean(KEY_SAFE_AREA_DRAW_OUTSIDE, true)
 
     fun saveSafeAreaDrawOutside(context: Context, drawOutside: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putBoolean(KEY_SAFE_AREA_DRAW_OUTSIDE, drawOutside)
-            .apply()
+        preferences(context).edit { putBoolean(KEY_SAFE_AREA_DRAW_OUTSIDE, drawOutside) }
     }
 
     fun loadSafeAreaRect(context: Context, widthPixels: Int, heightPixels: Int): SafeAreaRect? {
         require(widthPixels > 0 && heightPixels > 0) { "Activity dimensions must be positive" }
         return SafeAreaCodec.decode(
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            preferences(context)
                 .getString(safeAreaKey(widthPixels, heightPixels), null),
         )
     }
@@ -615,12 +594,12 @@ object AirPlayPersistence {
         require(activityWidthPixels > 0 && activityHeightPixels > 0) {
             "Activity dimensions must be positive"
         }
-        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(
+        preferences(context).edit(commit = commit) {
+            putString(
                 safeAreaKey(activityWidthPixels, activityHeightPixels),
                 SafeAreaCodec.encode(rect.clampTo(activityWidthPixels, activityHeightPixels)),
             )
-        if (commit) editor.commit() else editor.apply()
+        }
     }
 
     fun loadCustomAirPlayIconFile(context: Context): File? =
@@ -655,7 +634,7 @@ object AirPlayPersistence {
     }
 
     fun loadIdentity(context: Context): AirPlayIdentity {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         val restored = runCatching {
             val privateKey = prefs.getString(KEY_IDENT_PRIVATE, null)
             val publicKey = prefs.getString(KEY_IDENT_PUBLIC, null)
@@ -693,7 +672,7 @@ object AirPlayPersistence {
     }
 
     fun loadPairings(context: Context, onSave: (String, ByteArray) -> Unit): PairingStore {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         val store = PairingStore(onSave)
         val identifiers = runCatching {
             prefs.getStringSet(KEY_PAIRING_IDS, emptySet()).orEmpty().toSet()
@@ -719,13 +698,13 @@ object AirPlayPersistence {
     }
 
     fun savePairing(context: Context, identifier: String, longTermPublicKey: ByteArray) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = preferences(context)
         val identifiers = prefs.getStringSet(KEY_PAIRING_IDS, emptySet()).orEmpty().toMutableSet()
         identifiers.add(identifier)
-        prefs.edit()
-            .putString("pairing.$identifier", longTermPublicKey.toHex())
-            .putStringSet(KEY_PAIRING_IDS, identifiers)
-            .apply()
+        prefs.edit {
+            putString("pairing.$identifier", longTermPublicKey.toHex())
+            putStringSet(KEY_PAIRING_IDS, identifiers)
+        }
     }
 
     private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it.toInt() and 0xff) }

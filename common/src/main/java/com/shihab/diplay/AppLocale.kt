@@ -3,14 +3,13 @@ package com.shihab.diplay
 
 import android.app.Activity
 import com.shihab.diplay.ui.DiPlayDialog
-import com.shihab.diplay.compat.realSdkInt
 import android.content.Context
 import android.content.res.Configuration
 import android.content.res.Resources
 import com.shihab.diplay.host.R
 import java.util.Locale
 
-/** Platform app locales on Android 13+, with a persisted context override on older Android. */
+/** Persist a per-app configuration override on KitKat. */
 object AppLocale {
     const val SYSTEM = "system"
     const val ENGLISH = "en"
@@ -27,27 +26,17 @@ object AppLocale {
     private const val KEY_LANGUAGE = "app_language"
 
     fun preference(context: Context): String {
-        if (realSdkInt() >= 33) return platformLocales("preference", context) as String
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_LANGUAGE, SYSTEM)?.takeIf { it in ALL } ?: SYSTEM
     }
 
     fun save(context: Context, language: String) {
         require(language in ALL)
-        if (realSdkInt() >= 33) {
-            platformLocales("save", context, language)
-        } else {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_LANGUAGE, language).apply()
-        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LANGUAGE, language).apply()
     }
 
-    /** On Android 13+, the OS is the single source of truth for the app language. */
     fun wrap(context: Context): Context {
-        if (realSdkInt() >= 33) {
-            platformLocales("migrateIfNeeded", context)
-            return context
-        }
         val locale = locale(preference(context)) ?: return context
         val configuration = Configuration(context.resources.configuration).apply {
             setLocale(locale)
@@ -64,36 +53,7 @@ object AppLocale {
      */
     @Suppress("DEPRECATION")
     fun enforce(context: Context): Boolean {
-        if (realSdkInt() >= 33) return false
-        val system = if (realSdkInt() >= 24) topLocale(Resources.getSystem().configuration)
-            else Resources.getSystem().configuration.locale
-        val current = if (realSdkInt() >= 24) topLocale(context.resources.configuration)
-            else context.resources.configuration.locale
-        return applyLocale(context, system, current)
-    }
-
-    private fun topLocale(configuration: android.content.res.Configuration): java.util.Locale {
-        val type = Class.forName("com.shihab.diplay.Api24Locales")
-        return type.getMethod("top", android.content.res.Configuration::class.java)
-            .invoke(null, configuration) as java.util.Locale
-    }
-
-    private fun platformLocales(method: String, vararg args: Any?): Any? {
-        val type = Class.forName("com.shihab.diplay.PlatformAppLocales")
-        val parameterTypes = args.map { arg ->
-            when (arg) {
-                is Context -> Context::class.java
-                is String -> String::class.java
-                // None of the reflected PlatformAppLocales methods take a nullable parameter;
-                // a null here means a caller passed an unexpected argument. Fail loudly with a
-                // readable message instead of an NPE off `arg!!`.
-                null -> throw IllegalStateException(
-                    "platformLocales($method): unexpected null argument (expected Context or String)",
-                )
-                else -> arg.javaClass
-            }
-        }.toTypedArray()
-        return type.getMethod(method, *parameterTypes).invoke(null, *args)
+        return applyLocale(context, Resources.getSystem().configuration.locale, context.resources.configuration.locale)
     }
 
     @Suppress("DEPRECATION")
@@ -109,15 +69,11 @@ object AppLocale {
         return true
     }
 
-    /**
-     * Persist [language] and refresh UI. On Android 13+ LocaleManager recreates activities;
-     * on KitKat head units we must [Activity.recreate] ourselves.
-     */
     fun apply(activity: Activity, language: String) {
         require(language in ALL)
         if (language == preference(activity)) return
         save(activity, language)
-        if (realSdkInt() < 33) activity.recreate()
+        activity.recreate()
     }
 
     fun showPicker(activity: Activity) {

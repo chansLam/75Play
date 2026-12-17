@@ -20,24 +20,31 @@ import com.shihab.diplay.util.AppLog
  */
 internal class HostDisplayLayout(private val activity: CarPlayHostActivity) {
 
-    val applyDisplaySizeRunnable = Runnable {
-        val size = activity.pendingDisplaySize ?: return@Runnable
-        activity.pendingDisplaySize = null
+    private var pendingDisplaySize: DisplaySize? = null
+    val hasPendingSize: Boolean get() = pendingDisplaySize != null
+
+    fun cancelPendingSize() {
+        activity.mainHandler.removeCallbacks(applyDisplaySizeRunnable)
+        pendingDisplaySize = null
+    }
+
+    private val applyDisplaySizeRunnable = Runnable {
+        val size = pendingDisplaySize ?: return@Runnable
+        pendingDisplaySize = null
         applyDisplaySize(size)
     }
 
     fun scheduleDisplaySize(width: Int, height: Int) {
         if (width <= 0 || height <= 0 || activity.shuttingDown.get()) return
         val size = DisplaySize(width, height)
-        if (size == activity.pendingDisplaySize) return
-        activity.mainHandler.removeCallbacks(applyDisplaySizeRunnable)
+        if (size == pendingDisplaySize) return
+        cancelPendingSize()
         if (size == activity.activeDisplaySize && !displayLayoutChanged()) {
-            activity.pendingDisplaySize = null
             // A rotation back can cancel the last pending resize after teardown has finished.
             activity.maybeStartCarPlay()
             return
         }
-        activity.pendingDisplaySize = size
+        pendingDisplaySize = size
         // With a turning screen's square canvas nothing reconnects, so the turn need not wait for the size to settle.
         activity.mainHandler.postDelayed(
             applyDisplaySizeRunnable,
@@ -49,11 +56,11 @@ internal class HostDisplayLayout(private val activity: CarPlayHostActivity) {
         )
     }
 
-    private fun applyDisplaySize(size: DisplaySize) {
+    internal fun applyDisplaySize(size: DisplaySize) {
+        if (activity.shuttingDown.get()) return
         val display = activity.sessionDisplay
         if (display != null && applyViewArea(size, display)) return
         val layoutChanged = displayLayoutChanged()
-        if (activity.shuttingDown.get()) return
         if (size == activity.activeDisplaySize && !layoutChanged) {
             // Teardown may have removed the session that made this same-size rotation pending.
             activity.maybeStartCarPlay()

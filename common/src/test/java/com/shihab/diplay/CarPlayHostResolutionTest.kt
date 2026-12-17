@@ -1,7 +1,5 @@
 package com.shihab.diplay
 
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
 import android.os.Handler
 import com.shihab.diplay.airplay.AirPlayConfig
 import com.shihab.diplay.airplay.AirPlayIdentity
@@ -14,12 +12,10 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
-import org.robolectric.shadows.ShadowMediaCodecList
-import org.robolectric.shadows.MediaCodecInfoBuilder
 import java.util.concurrent.ExecutorService
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29])
+@Config(shadows = [DecoderListShadow::class], sdk = [29])
 @LooperMode(LooperMode.Mode.PAUSED)
 class CarPlayHostResolutionTest {
     private lateinit var activity: CarPlayHostActivity
@@ -28,14 +24,14 @@ class CarPlayHostResolutionTest {
         activity = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
         set("airPlayIdentity", AirPlayIdentity.generate())
         set("hevcEnabled", false)
-        ShadowMediaCodecList.reset()
+        DecoderListShadow.reset()
     }
 
     @After fun tearDown() {
         (get("mainHandler") as Handler).removeCallbacksAndMessages(null)
         (get("teardownExecutor") as ExecutorService).shutdownNow()
         (get("airPlayCommandExecutor") as ExecutorService).shutdownNow()
-        ShadowMediaCodecList.reset()
+        DecoderListShadow.reset()
     }
 
     @Test fun unsupportedEnlargedResolutionFallsBackBeforeAdvertisingItToThePhone() {
@@ -127,21 +123,8 @@ class CarPlayHostResolutionTest {
     }
 
     private fun decoder(maxWidth: Int, maxHeight: Int, maxFps: Double = 120.0, alignment: Int = 2, hardware: Boolean = true) {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, maxWidth, maxHeight).apply {
-            setString("alignment", "${alignment}x$alignment")
-            setString("frame-rate-range", "1-${maxFps.toInt()}")
-        }
-        val level = MediaCodecInfo.CodecProfileLevel().apply {
-            profile = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
-            this.level = MediaCodecInfo.CodecProfileLevel.AVCLevel52
-        }
-        val capabilities = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
-            .setMediaFormat(format)
-            .setColorFormats(intArrayOf(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))
-            .setProfileLevels(arrayOf(level)).build()
-        val codec = MediaCodecInfoBuilder.newBuilder().setName("c2.test.hardware")
-            .setIsHardwareAccelerated(hardware).setIsSoftwareOnly(!hardware).setCapabilities(capabilities).build()
-        ShadowMediaCodecList.addCodec(codec)
+        DecoderListShadow.add("test.hardware", DecoderCapabilities.AVC_MIME, hardware,
+            maxWidth, maxHeight, maxFps, alignment)
     }
 
     private fun get(name: String): Any? = activity.javaClass.getDeclaredField(name)

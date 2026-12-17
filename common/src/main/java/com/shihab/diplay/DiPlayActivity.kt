@@ -3,8 +3,6 @@ package com.shihab.diplay
 import com.shihab.diplay.connect.ShellConnectCoordinator
 import com.shihab.diplay.connect.ShellDiagnostics
 import com.shihab.diplay.connect.ShellNetworkActions
-import com.shihab.diplay.network.CarHotspotEnable
-import com.shihab.diplay.network.CarHotspotStatus
 import com.shihab.diplay.connect.ShellPhonePicker
 import com.shihab.diplay.host.CarPlayBackgroundSession
 import com.shihab.diplay.host.CarPlayRecoveryGate
@@ -31,15 +29,12 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
-import android.net.wifi.WifiConfiguration
-import android.net.wifi.WifiManager
-import android.os.Build
-import com.shihab.diplay.compat.realSdkInt
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import java.util.concurrent.atomic.AtomicInteger
+import com.shihab.diplay.connect.ShellWifiClient
+import com.shihab.diplay.connect.ConnectionPreparation
 import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
@@ -108,11 +103,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     private var pausedForAdbSwitchChange = false
     private var hotspotStartupResult: CarHotspotTethering.Result? = null
     @Volatile private var startupHotspotCancelled = false
-    private var wifiEnableAttempts = 0
-    private var wifiEnableGeneration = 0
-    private var p2pGroupPoll: Runnable? = null
-    /** Bumped when a connect is superseded or cancelled, so a late restart does not start. */
-    private val connectEpoch = AtomicInteger(0)
+    override val preparation = ConnectionPreparation()
     private val tick = object : Runnable {
         override fun run() { refreshStatus(); handler.postDelayed(this, 1000) }
     }
@@ -206,11 +197,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             // until a CarPlay session is in front. Tap performs a system Back via the assist-back
             // accessibility service; long-press hops back to the DiPlay shell.
             if (AirPlayPersistence.loadFloatingBallEnabled(this) && FloatingBall.permitted(this)) {
-                FloatingBall.show(
-                    applicationContext,
-                    { FloatingBall.back() },
-                    { FloatingBall.backToDiPlay(applicationContext) },
-                )
+                FloatingBall.show(applicationContext)
             }
         }
     }
@@ -259,6 +246,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
 
     override fun getStr(resId: Int): String = getString(resId)
     override fun disconnectSession() {
+        preparation.cancel()
         CarPlayRecoveryGate.userRequestedDisconnect()
         if (isCarPlayConnecting()) {
             cancelConnectAttempt()
@@ -311,7 +299,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     override fun connectStageLabel(): String = shellConnect.stageLabel.orEmpty()
     override fun cancelConnectAttempt() {
         CarPlayRecoveryGate.userRequestedDisconnect()
-        connectEpoch.incrementAndGet()
+        preparation.cancel()
         shellConnect.cancel()
     }
     override fun updateCheckNow() { updater.check(manual = true) }
@@ -319,6 +307,8 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
 
     override fun autoUpdateEnabled(): Boolean = updater.autoEnabled()
     override fun setAutoUpdateEnabled(enabled: Boolean) { updater.setAutoEnabled(enabled) }
+    private val terminalOverlay = TerminalOverlay(this)
+
     override fun openDevTerminal() {
         // FragmentAbout already counts the 5 taps. Confirm before opening a root PTY shell so a
         // stray fifth tap does not drop the driver into a terminal by accident. Release builds
@@ -329,7 +319,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             getString(R.string.about_dev_terminal_confirm),
             confirm = getString(android.R.string.ok),
             cancel = getString(android.R.string.cancel),
-            onConfirm = { runCatching { TerminalOverlay.show(this) } },
+            onConfirm = { runCatching { terminalOverlay.show() } },
         )
     }
     override fun showGlassToast(message: String, type: DiPlayToast.Type) {
@@ -399,11 +389,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     override fun setFloatingBallEnabled(enabled: Boolean) {
         AirPlayPersistence.saveFloatingBallEnabled(this, enabled)
         if (enabled) {
-            FloatingBall.show(
-                applicationContext,
-                { FloatingBall.back() },
-                { FloatingBall.backToDiPlay(applicationContext) },
-            )
+            FloatingBall.show(applicationContext)
             if (!com.shihab.diplay.host.AssistBackService.isReady) {
                 DiPlayDialog.showConfirm(
                     this, getString(R.string.floating_ball_assist_title),
@@ -422,34 +408,9 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     }
 
     // ---- Home status-card connection tabs ----
-    override fun isWifiEnabled(): Boolean =
-        (getSystemService(WIFI_SERVICE) as? WifiManager)?.isWifiEnabled == true
-
-    override fun enableWifi(): Boolean {
-        val wifi = getSystemService(WIFI_SERVICE) as? WifiManager ?: return false
-        val log = StringBuilder("EnableWifi: ")
-        // WiFi and the car hotspot are mutually exclusive on API19 head units. Unknown AP
-        // state still turns SoftAP off: treating it as off leaves the radio on the hotspot.
-        if (CarHotspotStatus.isEnabled(this) != false) {
-            CarHotspotEnable.disable(this, restoreStationWifi = false)
-            log.append("hotspotClosed; ")
-        }
-        val set = runCatching { wifi.setWifiEnabled(true) }
-            .onFailure { log.append("exception=${it.javaClass.simpleName}; ") }
-            .getOrDefault(false)
-        log.append("setWifiEnabled=$set; ")
-        // setWifiEnabled only kicks off an async bring-up; poll briefly until the radio reports on.
-        var enabled = isWifiEnabled()
-        var waited = 0
-        while (!enabled && waited < 2000) {
-            Thread.sleep(200)
-            waited += 200
-            enabled = isWifiEnabled()
-        }
-        log.append("nowEnabled=$enabled after=${waited}ms ")
-        AsyncDiagnosticLog.append(ActiveSessionLog.current, log.toString())
-        return enabled
-    }
+    private val wifiClient by lazy { ShellWifiClient(this) }
+    override fun isWifiEnabled() = wifiClient.isWifiEnabled()
+    override fun enableWifi() = wifiClient.enableWifi()
 
     override fun isCarHotspotEnabled(): Boolean = ShellNetworkActions.isCarHotspotEnabled(this)
 
@@ -465,157 +426,17 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
 
     override fun closeCarHotspot(): Boolean = ShellNetworkActions.closeCarHotspot(this)
 
-    override fun peekWifiNetworks(): List<WifiEntry> = readWifiEntries()
-
-    override fun requestWifiScan() {
-        val wifi = getSystemService(WIFI_SERVICE) as? WifiManager ?: return
-        runCatching { wifi.startScan() }
-    }
-
+    override fun peekWifiNetworks() = wifiClient.readWifiEntries()
+    override fun requestWifiScan() = wifiClient.requestWifiScan()
     override fun scanWifiNetworks(callback: (List<WifiEntry>) -> Unit) {
         requestWifiScan()
-        runOnUiThread { callback(readWifiEntries()) }
+        runOnUiThread { callback(peekWifiNetworks()) }
     }
 
-    private fun readWifiEntries(): List<WifiEntry> {
-        val wifi = getSystemService(WIFI_SERVICE) as? WifiManager ?: return emptyList()
-        return runCatching {
-            wifi.scanResults
-                .map { r ->
-                    val caps = r.capabilities.orEmpty()
-                    WifiEntry(
-                        ssid = r.SSID ?: "",
-                        secured = "WPA" in caps || "WEP" in caps || "PSK" in caps ||
-                            "SAE" in caps || "EAP" in caps,
-                        signalLevel = r.level,
-                    )
-                }
-                .filter { it.ssid.isNotBlank() }
-                .distinctBy { it.ssid }
-                .sortedByDescending { it.signalLevel }
-        }.getOrDefault(emptyList())
-    }
+    override fun connectToWifi(ssid: String, passphrase: String, current: () -> Boolean) =
+        wifiClient.connectToWifi(ssid, passphrase, current)
 
-    override fun connectToWifi(ssid: String, passphrase: String): Boolean {
-        val wifi = getSystemService(WIFI_SERVICE) as? WifiManager ?: return false
-        val log = StringBuilder("WifiConnect: ssid=$ssid wifiEnabled=${runCatching { wifi.isWifiEnabled }.getOrDefault(false)} ")
-        // The Wi-Fi radio must be on before adding/enabling a network: with the radio off,
-        // addNetwork/enableNetwork fail and the connect is reported as failed straight away
-        // (LAN shows "0x" / no IP). Turn it on first (this also closes the car hotspot, which
-        // shares the radio with LAN).
-        if (!runCatching { wifi.isWifiEnabled }.getOrDefault(false)) {
-            if (!enableWifi()) {
-                log.append("enableWifiRadio=failed ")
-                AsyncDiagnosticLog.append(ActiveSessionLog.current, log.append("final=false").toString())
-                return false
-            }
-            log.append("radioWasOff=turnedOn ")
-        }
-        // A network already saved (e.g. this hotspot was connected before) makes addNetwork
-        // return -1 and the connect silently fails. Drop any stale config for the same SSID
-        // first so the fresh one is accepted and enabled.
-        runCatching {
-            wifi.configuredNetworks
-                ?.filter { it.SSID?.trim('"').equals(ssid, ignoreCase = true) }
-                ?.also { log.append("stale=${it.size} ") }
-                ?.forEach { wifi.removeNetwork(it.networkId) }
-        }
-        runCatching { wifi.saveConfiguration() }
-        // saveConfiguration writes the supplicant config asynchronously; give the radio a brief
-        // settle before adding, otherwise the stale network may still be seen and addNetwork -1s.
-        runCatching { Thread.sleep(300) }
-        // Escape backslash / quote in the passphrase so WPA parsing cannot choke (quirk #58).
-        val escPass = passphrase.replace("\\", "\\\\").replace("\"", "\\\"")
-        val config = WifiConfiguration().apply {
-            SSID = "\"$ssid\""
-            if (escPass.isBlank()) {
-                allowedKeyManagement.set(WifiConfiguration.KeyMgmt.NONE)
-            } else {
-                preSharedKey = "\"$escPass\""
-                allowedKeyManagement.set(WifiConfiguration.KeyMgmt.WPA_PSK)
-            }
-            // 部分车机 ROM 缺默认 cipher 时 enableNetwork 成功但握手失败。
-            allowedProtocols.set(WifiConfiguration.Protocol.RSN)
-            allowedProtocols.set(WifiConfiguration.Protocol.WPA)
-            allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.CCMP)
-            allowedPairwiseCiphers.set(WifiConfiguration.PairwiseCipher.TKIP)
-            allowedGroupCiphers.set(WifiConfiguration.GroupCipher.CCMP)
-            allowedGroupCiphers.set(WifiConfiguration.GroupCipher.TKIP)
-            allowedGroupCiphers.set(WifiConfiguration.GroupCipher.WEP40)
-            allowedGroupCiphers.set(WifiConfiguration.GroupCipher.WEP104)
-            status = WifiConfiguration.Status.ENABLED
-        }
-        var netId = runCatching { wifi.addNetwork(config) }
-            .onFailure { log.append("addNetException=${it.javaClass.simpleName}; ") }
-            .getOrDefault(-2)
-        log.append("addNetId=$netId ")
-        // addNetwork can still return -1 (stale removal not committed yet / ROM quirk). Fall back
-        // to updating the existing network in place instead of failing straight away.
-        if (netId < 0) {
-            val existing = runCatching {
-                wifi.configuredNetworks?.firstOrNull {
-                    it.SSID?.trim('"').equals(ssid, ignoreCase = true)
-                }
-            }.getOrNull()
-            if (existing != null) {
-                config.networkId = existing.networkId
-                netId = runCatching { wifi.updateNetwork(config) }
-                    .onFailure { log.append("updateException=${it.javaClass.simpleName}; ") }
-                    .getOrDefault(-1)
-                log.append("updateNetId=$netId ")
-            }
-        }
-        if (netId < 0) {
-            AsyncDiagnosticLog.append(ActiveSessionLog.current, log.append("final=false").toString())
-            return false
-        }
-        // 已连其它热点时，仅 enableNetwork 往往切不过去（华为等 ROM）；先 disconnect 再 reconnect。
-        val curSsid = runCatching { wifi.connectionInfo?.ssid?.trim('"') }.getOrNull().orEmpty()
-        if (curSsid.isNotBlank() && curSsid != "<unknown ssid>" &&
-            !curSsid.equals(ssid, ignoreCase = true)
-        ) {
-            runCatching { wifi.disconnect() }
-            log.append("disconnectFrom=$curSsid ")
-            Thread.sleep(400L)
-        }
-        val ok = runCatching { wifi.enableNetwork(netId, true) }
-            .onFailure { log.append("enableException=${it.javaClass.simpleName}; ") }
-            .getOrDefault(false)
-        runCatching { wifi.reconnect() }
-        runCatching { wifi.saveConfiguration() }
-        log.append("enable=$ok ")
-        // enableNetwork returning true only means the request was accepted; the actual WPA
-        // handshake may fail (wrong password / ROM quirk). Poll until the supplicant reaches
-        // COMPLETED on the target SSID so a bad connect is reported as failed instead of "connecting".
-        var authenticated = false
-        repeat(24) {
-            Thread.sleep(750L)
-            val info = runCatching { wifi.connectionInfo }.getOrNull()
-            val onTarget = info?.ssid?.trim('"').equals(ssid, ignoreCase = true)
-            val state = info?.supplicantState
-            if (onTarget && state == android.net.wifi.SupplicantState.COMPLETED) {
-                authenticated = true
-                return@repeat
-            }
-            // 仍粘在旧 SSID 上时再踢一脚，避免轮询空转。
-            if (it == 8 || it == 16) {
-                runCatching { wifi.enableNetwork(netId, true) }
-                runCatching { wifi.reconnect() }
-                log.append("nudge; ")
-            }
-            log.append("st=$state; ")
-        }
-        runCatching { wifi.saveConfiguration() }
-        log.append("authenticated=$authenticated ")
-        AsyncDiagnosticLog.append(ActiveSessionLog.current, log.append("final=$authenticated").toString())
-        return authenticated
-    }
-
-    override fun currentWifiSsid(): String = runCatching {
-        val wifi = getSystemService(WIFI_SERVICE) as? WifiManager ?: return@runCatching ""
-        wifi.connectionInfo?.ssid?.trim('"')?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
-            .orEmpty()
-    }.getOrDefault("")
+    override fun currentWifiSsid() = wifiClient.currentWifiSsid()
 
     override fun connectedBluetoothDeviceName(): String = phonePicker.connectedDisplayName()
 
@@ -678,6 +499,8 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
         shellChrome.discardPages()
         showPage(page)
     }
+    // Keep the public Activity key dispatch chain for keys the head unit does not consume.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (GenericSwcLearn.onKey(event)) return true
         return super.dispatchKeyEvent(event)
@@ -685,7 +508,6 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
 
     override fun onStart() {
         super.onStart()
-        wifiEnableAttempts = 0
         // Results from the image picker and crop screens arrive before onResume.
         enforceAppLocale()
     }
@@ -693,7 +515,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     override fun onStop() {
         cancelHeadUnitPermissionSetup()
         startupHotspotCancelled = true
-        wifiEnableGeneration++
+        preparation.cancel()
         super.onStop()
     }
 
@@ -717,11 +539,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             }
         }
         if (AirPlayPersistence.loadFloatingBallEnabled(this)) {
-            FloatingBall.show(
-                applicationContext,
-                { FloatingBall.back() },
-                { FloatingBall.backToDiPlay(applicationContext) },
-            )
+            FloatingBall.show(applicationContext)
         }
         headlightThemeWatch.start()
         CarPlayVolumeTarget.attach(this)
@@ -742,7 +560,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             shellChrome.discardPages()
             showPage(page)
         }
-        if (realSdkInt() < 33 && AppLocale.preference(this) != languagePreferenceAtCreate) {
+        if (AppLocale.preference(this) != languagePreferenceAtCreate) {
             recreate()
             return
         }
@@ -773,7 +591,12 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
                 DiPlayPreferences.autoConnect(this) &&
                 !CarPlayRecoveryGate.isSuppressed() &&
                 intent.getStringExtra("page") == null) {
-                handler.post { connect(DiPlayPreferences.autoConnectWireless(this)) }
+                val current = preparation.begin()
+                handler.post {
+                    if (current() && !CarPlayRecoveryGate.isSuppressed() && !CarPlayBackgroundSession.hasSession()) {
+                        connect(DiPlayPreferences.autoConnectWireless(this))
+                    }
+                }
             }
         }
     }
@@ -789,30 +612,18 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     }
 
     override fun onDestroy() {
-        p2pGroupPoll?.let { handler.removeCallbacks(it) }
-        p2pGroupPoll = null
         handler.removeCallbacks(recheckStatusRunnable)
-        wifiEnableGeneration++
+        preparation.cancel()
         handler.removeCallbacks(automaticUpdateCheck)
         if (lazyUpdaterInitialized()) updater.close()
         cancelHeadUnitPermissionSetup()
         shellConnect.release()
         radioProbe.stop()
-        // P1 leak兜底：开发者终端是单例 object，持有 PTY 子进程/overlay View，Activity 销毁时
-        // 若用户没手动关闭，子进程与窗口引用会泄漏。dismiss 幂等，重复调用安全。
-        runCatching { TerminalOverlay.dismiss(this) }
-        // P1 leak兜底：选机用的单线程 ExecutorService 是非 daemon，不 shutdown 会随 Activity 泄漏。
+        runCatching { terminalOverlay.dismiss() }
         runCatching { phonePicker.shutdown() }
         CarPlayBackgroundSession.clearParkedSessionLost(this)
         super.onDestroy()
     }
-
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
-        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
-        shellChrome.discardPages()
-        showPage(page)
-    }
-
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -886,7 +697,6 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
         if (!CarPlayBackgroundSession.hasSession()) return
         showPage("home")
         runCatching { supportFragmentManager.executePendingTransactions() }
-        shellConnect.prepare()
         connect(AirPlayPersistence.loadWirelessEnabled(this))
     }
 
@@ -909,8 +719,12 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     }
 
     override fun connect(wireless: Boolean) {
+        autoWifiResetUsed = false
+        prepareConnection(wireless, preparation.begin())
+    }
+
+    private fun prepareConnection(wireless: Boolean, current: () -> Boolean, enabledOnce: Boolean = false) {
         CarPlayRecoveryGate.userRequestedConnect()
-        if (!suppressWifiResetFlagClear) autoWifiResetUsed = false
         startupHotspotCancelled = true
         if (wireless && pendingCarHotspotSetup) { toast(getString(R.string.save_your_hotspot_details_in_connection_setup_first)); return }
         if (setupError != null) {
@@ -947,61 +761,48 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
                     showPage("home")
                     return
                 }
-                if (cur.isNotBlank() && AirPlayPersistence.loadExistingWifiPassphrase(this).isBlank()) {
-                    promptExistingWifiPassword(cur) { connect(wireless) }
+                if (cur.isNotBlank() && AirPlayPersistence.passwordForWifi(this, cur) == null) {
+                    promptExistingWifiPassword(cur) { pass ->
+                        if (current()) {
+                            AirPlayPersistence.saveExistingWifiCredentials(this, cur, pass)
+                            prepareConnection(wireless, current, enabledOnce)
+                        }
+                    }
                     return
                 }
             }
             // enableWifi sleeps while the radio comes up — never block the UI thread.
             if (mode != WirelessHotspotMode.MANUAL && !isWifiEnabled()) {
-                if (wifiEnableAttempts >= 2) {
+                if (enabledOnce) {
                     toast(getString(R.string.wifi_enable_failed))
                     return
                 }
-                wifiEnableAttempts++
-                val generation = ++wifiEnableGeneration
                 Thread({
-                    val enabled = enableWifi()
+                    val enabled = runCatching { enableWifi() }.getOrDefault(false)
                     runOnUiThread {
-                        if (generation != wifiEnableGeneration) return@runOnUiThread
-                        if (isFinishing || (Build.VERSION.SDK_INT >= 17 && isDestroyed)) return@runOnUiThread
+                        if (!current()) return@runOnUiThread
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         if (!enabled) {
                             toast(getString(R.string.wifi_enable_failed))
                             return@runOnUiThread
                         }
-                        wifiEnableAttempts = 0
-                        connect(wireless)
+                        prepareConnection(wireless, current, enabledOnce = true)
                     }
                 }, "enable-wifi-before-connect").apply { isDaemon = true }.start()
                 return
             }
-            wifiEnableAttempts = 0
-            // On startup prefer the currently connected Bluetooth device: if one is already
-            // active, adopt it automatically instead of forcing the phone picker.
-            val connected = phonePicker.currentlyConnected()
-            if (connected != null) {
-                DiPlayPreferences.savePhone(this, connected.address, connected.name)
-            } else if (DiPlayPreferences.phoneAddress(this) == null) {
-                // 无上次连接设备：若车机已配对唯一 iPhone，直接用该设备连接；否则弹窗让用户选择。
-                phonePicker.pendingWireless = true
-                phonePicker.runOffMain {
-                    val onlyDevice = phonePicker.uniquePaired()
-                    runOnUiThread {
-                        if (isFinishing || (Build.VERSION.SDK_INT >= 17 && isDestroyed)) return@runOnUiThread
-                        if (onlyDevice != null) {
-                            DiPlayPreferences.savePhone(this, onlyDevice.address, onlyDevice.name)
-                            startConnectFlow()
-                        } else {
-                            choosePhone()
-                        }
-                    }
-                }
-                return
+            phonePicker.resolveForConnection(current) {
+                continueConnect(wireless, current)
             }
+            return
         }
-        val epoch = connectEpoch.incrementAndGet()
+        continueConnect(wireless, current)
+    }
+
+    private fun continueConnect(wireless: Boolean, current: () -> Boolean) {
+        if (!current()) return
         val open = open@{
-            if (epoch != connectEpoch.get()) return@open
+            if (!current()) return@open
             AirPlayPersistence.saveWirelessEnabled(this, wireless)
             startConnectFlow()
         }
@@ -1013,7 +814,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
                 Thread({
                     closing?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS)
                     runOnUiThread {
-                        if (isFinishing || (Build.VERSION.SDK_INT >= 17 && isDestroyed)) return@runOnUiThread
+                        if (isFinishing || isDestroyed) return@runOnUiThread
                         open()
                     }
                 }, "diplay-connect-after-close").apply { isDaemon = true }.start()
@@ -1034,10 +835,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             save = getString(R.string.home_save_and_connect_carplay),
             // 空密码=开放网络；勿用 ifBlank 把已输入密码当成错误文案显示成红字
             validator = { null },
-            onSave = { pass ->
-                AirPlayPersistence.saveExistingWifiCredentials(this, ssid, pass)
-                onSave(pass)
-            },
+            onSave = onSave,
         )
     }
 
@@ -1095,10 +893,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
         else "${getString(R.string.choose_iphone_prefix)}${DiPlayPreferences.phoneName(this)}"
 
     override fun choosePhone() {
-        phonePicker.choose { start ->
-            showPage(page)
-            if (start) connect(true)
-        }
+        phonePicker.choose(preparation.begin()) { showPage(page) }
     }
 
     private fun handleWirelessRecovery() {
@@ -1112,17 +907,26 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             this, getString(R.string.reset_carplay_wi_fi_2),
             getString(R.string.this_ends_the_existing_wi_fi_direct_connection_including_o),
             getString(R.string.reset_and_connect), getString(R.string.cancel), danger = true,
-            onConfirm = { CarPlayBackgroundSession.stop { runOnUiThread { resetWirelessGroup() } } },
+            onConfirm = {
+                val current = preparation.begin()
+                CarPlayBackgroundSession.stop {
+                    runOnUiThread { if (current()) resetWirelessGroup(current) }
+                }
+            },
         )
     }
 
     @SuppressLint("MissingPermission")
-    private fun resetWirelessGroup() {
+    private fun resetWirelessGroup(current: () -> Boolean) {
         val manager = getSystemService(Context.WIFI_P2P_SERVICE) as? android.net.wifi.p2p.WifiP2pManager
         if (manager == null) { toast(getString(R.string.this_head_unit_does_not_support_wi_fi_direct)); return }
         val channel = manager.initialize(applicationContext, mainLooper, null)
         try {
             manager.requestGroupInfo(channel) { group ->
+                if (!current()) {
+                    closeP2pChannel(channel)
+                    return@requestGroupInfo
+                }
                 if (group == null) {
                     closeP2pChannel(channel)
                     connectAfterWifiReset()
@@ -1132,28 +936,32 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
                     override fun onSuccess() {
                         val deadline = android.os.SystemClock.elapsedRealtime() + 4000
                         fun waitUntilRemoved() {
+                            if (!current()) {
+                                closeP2pChannel(channel)
+                                return
+                            }
                             manager.requestGroupInfo(channel) { remaining ->
                                 when {
+                                    !current() -> closeP2pChannel(channel)
                                     remaining == null -> {
                                         closeP2pChannel(channel)
-                                        if (!isFinishing && (Build.VERSION.SDK_INT < 17 || !isDestroyed)) {
+                                        if (!isFinishing && !isDestroyed) {
                                             connectAfterWifiReset()
                                         }
                                     }
                                     android.os.SystemClock.elapsedRealtime() >= deadline -> {
                                         closeP2pChannel(channel); toast(getString(R.string.wi_fi_direct_is_still_busy_close_the_other_projection_app))
                                     }
-                                    else -> {
-                                        val poll = Runnable { waitUntilRemoved() }
-                                        p2pGroupPoll = poll
-                                        handler.postDelayed(poll, 200)
-                                    }
+                                    else -> handler.postDelayed({ waitUntilRemoved() }, 200)
                                 }
                             }
                         }
                         waitUntilRemoved()
                     }
-                    override fun onFailure(reason: Int) { closeP2pChannel(channel); toast(getString(R.string.could_not_reset_wi_fi_direct_close_the_other_projection_ap)) }
+                    override fun onFailure(reason: Int) {
+                        closeP2pChannel(channel)
+                        if (current()) toast(getString(R.string.could_not_reset_wi_fi_direct_close_the_other_projection_ap))
+                    }
                 })
             }
         } catch (_: SecurityException) {
@@ -1162,21 +970,13 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
     }
 
     private fun closeP2pChannel(channel: android.net.wifi.p2p.WifiP2pManager.Channel) {
-        p2pGroupPoll?.let { handler.removeCallbacks(it) }
-        p2pGroupPoll = null
         runCatching { channel.javaClass.getMethod("close").invoke(channel) }
     }
 
     private var autoWifiResetUsed = false
-    private var suppressWifiResetFlagClear = false
 
     private fun connectAfterWifiReset() {
-        suppressWifiResetFlagClear = true
-        try {
-            connect(true)
-        } finally {
-            suppressWifiResetFlagClear = false
-        }
+        prepareConnection(true, preparation.begin())
     }
 
     /** A stuck Wi-Fi Direct group is reset and the connect is retried once, without a confirm dialog. */
@@ -1186,7 +986,7 @@ class DiPlayActivity : FragmentActivity(), DiPlayHost {
             message.contains("needs a reset", ignoreCase = true)
         if (needsReset && !autoWifiResetUsed) {
             autoWifiResetUsed = true
-            resetWirelessGroup()
+            resetWirelessGroup(preparation.begin())
             return
         }
         DiPlayDialog.showInfo(

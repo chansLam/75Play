@@ -137,13 +137,13 @@ class LwipNcmBridge(
     private fun enqueueTxFrame(frame: ByteArray, tag: String = "lwip"): Boolean {
         if (!running.get()) return false
         val queued = txQueue.offer(frame)
-            if (!queued) {
-                droppedTxFrames.incrementAndGet()
-                if (txDropLogBudget > 0) {
-                    txDropLogBudget--
-                    runCatching { onDebugLog("ncm $tag tx backpressure bytes=${frame.size}") }
-                }
+        if (!queued) {
+            droppedTxFrames.incrementAndGet()
+            if (txDropLogBudget > 0) {
+                txDropLogBudget--
+                runCatching { onDebugLog("ncm $tag tx backpressure bytes=${frame.size}") }
             }
+        }
         return queued
     }
 

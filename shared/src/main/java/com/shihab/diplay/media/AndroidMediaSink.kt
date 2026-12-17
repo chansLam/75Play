@@ -4,6 +4,8 @@ import android.content.Context
 import android.media.AudioManager
 import android.view.Surface
 import com.shihab.diplay.airplay.AudioFormat
+import com.shihab.diplay.airplay.AudioPacketBuffers
+import com.shihab.diplay.airplay.BufferedAudioStream
 import com.shihab.diplay.airplay.AudioStreamId
 import com.shihab.diplay.airplay.MediaSink
 import com.shihab.diplay.airplay.MicrophoneConfig
@@ -58,6 +60,7 @@ class AndroidMediaSink(
     // Each downlink publishes its own reference; a mic must match that stream and sample rate.
     private val callEchoReferences = ConcurrentHashMap<AudioStreamId, EchoReference>()
     private val navigationAudioIds = mutableSetOf<AudioStreamId>()
+    private var audioClosed = false
     private val appContext = context?.applicationContext
     @Suppress("DEPRECATION")
     private val audioManager = appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -104,7 +107,6 @@ class AndroidMediaSink(
     private val videoDiagnosticHandlers = ConcurrentHashMap<Int, (String) -> Unit>()
     private val recoveryPending = AtomicBoolean(false)
     // Extra decoders draw the same stream on other surfaces, such as the centre card.
-    private val mirrorLock = Any()
     private val mirrorSurfaces = HashMap<Pair<Int, String>, Surface>()
     private val mirrorDecoders = HashMap<Pair<Int, String>, VideoDecoder>()
     private val lastVideoConfig = ConcurrentHashMap<Int, Pair<VideoCodec, ByteArray>>()
@@ -168,14 +170,18 @@ class AndroidMediaSink(
         val requests = ArrayList<SurfaceDetachRequest>()
         val steps = ArrayList<() -> Boolean>()
         synchronized(videoOwnershipLock) {
-            surfaces.entries.removeIf { it.value === surface } // future workers must not start on it
+            surfaces.entries.removeAll { it.value === surface } // future workers must not start on it
             if (defaultSurface === surface) defaultSurface = null
+            mirrorSurfaces.filterValues { it === surface }.keys.forEach { id ->
+                mirrorSurfaces.remove(id)
+                retireMirror(id)
+            }
             for ((type, decoder) in videoDecoders.entries.toList()) {
                 val request = decoder.requestDetach(surface, park = parkMain && type == MAIN_SCREEN_TYPE)
                 requests += request
                 steps += { settleDetach(type, decoder, request, deadline) }
             }
-            closingVideoDecoders.removeIf { it.exited }
+            closingVideoDecoders.removeAll { it.exited }
             closingVideoDecoders.toList().forEach { closing -> steps += { closing.awaitExitUntil(deadline + detachGraceNanos) } }
         }
         return SurfaceDetach(requests, steps)
@@ -238,7 +244,8 @@ class AndroidMediaSink(
     private fun onVideoDecoderExit(decoder: VideoDecoder) {
         val listeners = synchronized(videoOwnershipLock) {
             closingVideoDecoders -= decoder
-            videoDecoders.entries.removeIf { it.value === decoder }
+            mirrorDecoders.entries.removeAll { it.value === decoder }
+            videoDecoders.entries.removeAll { it.value === decoder }
             if (videoClosed && videoDecoders.isEmpty() && closingVideoDecoders.size == 0) {
                 videoReleasedListeners.toList().also { videoReleasedListeners.clear() }
             } else emptyList()
@@ -262,25 +269,32 @@ class AndroidMediaSink(
         synchronized(videoOwnershipLock) {
             if (videoClosed) return
             val id = type to key
-            synchronized(mirrorLock) {
-                mirrorDecoders.remove(id)?.close()
-                if (surface == null) {
-                    mirrorSurfaces.remove(id)
-                    return
-                }
-                mirrorSurfaces[id] = surface
+            retireMirror(id)
+            if (surface == null) {
+                mirrorSurfaces.remove(id)
+                return
             }
-            lastVideoConfig[type]?.let { (codec, data) -> mirrorDecoders(type).forEach { it.configure(codec, data) } }
+            mirrorSurfaces[id] = surface
+            lastVideoConfig[type]?.let { (codec, data) -> mirrorDecoder(id, surface).configure(codec, data) }
         }
     }
 
-    private fun mirrorDecoders(type: Int): List<VideoDecoder> = synchronized(videoOwnershipLock) {
-        if (videoClosed) return emptyList()
-        synchronized(mirrorLock) {
-            if (mirrorSurfaces.isEmpty()) return emptyList()
-            mirrorSurfaces.filterKeys { it.first == type }.map { (id, surface) ->
-                mirrorDecoders.getOrPut(id) { newVideoDecoder(type, surface, " stream=$type mirror=${id.second}") }
-            }
+    // All mirror registrations share videoOwnershipLock with the primary decoders.
+    private fun retireMirror(id: Pair<Int, String>) {
+        val decoder = mirrorDecoders.remove(id) ?: return
+        closingVideoDecoders += decoder
+        decoder.close()
+    }
+
+    private fun mirrorDecoder(id: Pair<Int, String>, surface: Surface): VideoDecoder =
+        mirrorDecoders.getOrPut(id) {
+            newVideoDecoder(id.first, surface, " stream=${id.first} mirror=${id.second}")
+        }
+
+    private fun mirrorDecoders(type: Int): List<VideoDecoder> {
+        if (mirrorSurfaces.isEmpty()) return emptyList()
+        return mirrorSurfaces.mapNotNull { (id, surface) ->
+            if (id.first == type) mirrorDecoder(id, surface) else null
         }
     }
 
@@ -330,11 +344,15 @@ class AndroidMediaSink(
             }
             videoDecoder(type) to mirrorDecoders(type)
         }
-        targets.first.submit(naluBytes, count, senderNanos, arrivalNanos)
-        targets.second.forEach { mirror ->
-            val copy = VideoFrameBuffers.take(count)
-            naluBytes.copyInto(copy, 0, 0, count)
-            mirror.submit(copy, count, senderNanos, arrivalNanos)
+        // submit transfers ownership. A fast or closed decoder can recycle the array immediately.
+        try {
+            targets.second.forEach { mirror ->
+                val copy = VideoFrameBuffers.take(count)
+                naluBytes.copyInto(copy, 0, 0, count)
+                mirror.submit(copy, count, senderNanos, arrivalNanos)
+            }
+        } finally {
+            targets.first.submit(naluBytes, count, senderNanos, arrivalNanos)
         }
     }
 
@@ -345,9 +363,7 @@ class AndroidMediaSink(
                 videoRecoveryHandlers.remove(type)
                 videoDiagnosticHandlers.remove(type)
                 videoDecoders[type]?.let { retire(type, it) }
-                synchronized(mirrorLock) {
-                    mirrorDecoders.keys.filter { it.first == type }.forEach { mirrorDecoders.remove(it)?.close() }
-                }
+                mirrorDecoders.keys.filter { it.first == type }.forEach(::retireMirror)
                 lastVideoConfig.remove(type)
                 pendingVideoCodec.remove(type)
             }
@@ -358,7 +374,8 @@ class AndroidMediaSink(
         }
     }
 
-    override fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {
+    @Synchronized override fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {
+        if (audioClosed) return
         // Log every downlink stream start (audioType+codec), not just telephony, so navigation/alert
         // silence can be diagnosed the same way: is the stream arriving, and which codec is it using?
         AppLog.i("xcertplay", "audio downlink started id=$id audioType=${format.audioType} codec=${format.codec} rate=${format.sampleRate} ch=${format.channels}")
@@ -368,26 +385,25 @@ class AndroidMediaSink(
         audioRenderer(id, format).start()
         if (format.audioType == "media") updateMediaAudio(id, true)
         if (isNavigationAudio(format)) {
-            synchronized(navigationAudioIds) { navigationAudioIds.add(id) }
+            navigationAudioIds.add(id)
             val stream = if (navigationChannel != 0) navigationChannel else 10
             runCatching { onNavigationAudible(stream) }
         }
     }
 
     override fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {
-        audioRenderer(id, format).submit(rtp, sample)
+        val renderer = synchronized(this) { if (audioClosed) null else audioRenderer(id, format) }
+        if (renderer != null) renderer.submit(rtp, sample)
+        else if (format.payloadType != BufferedAudioStream.STREAM_TYPE) AudioPacketBuffers.give(rtp)
     }
 
-    override fun onAudioStopped(id: AudioStreamId) {
-        synchronized(this) {
-            audioRenderers.remove(id)?.close()
-            callEchoReferences.remove(id)
-        }
+    @Synchronized override fun onAudioStopped(id: AudioStreamId) {
+        audioRenderers.remove(id)?.close()
+        callEchoReferences.remove(id)
         updateMediaAudio(id, false)
-        val navigationEnded = synchronized(navigationAudioIds) {
-            navigationAudioIds.remove(id) && navigationAudioIds.isEmpty()
+        if (navigationAudioIds.remove(id) && navigationAudioIds.isEmpty()) {
+            runCatching { onNavigationAudible(null) }
         }
-        if (navigationEnded) runCatching { onNavigationAudible(null) }
     }
 
     private fun isNavigationAudio(format: AudioFormat): Boolean {
@@ -490,14 +506,22 @@ class AndroidMediaSink(
     }
 
     fun close() {
+        synchronized(this) {
+            audioClosed = true
+            if (navigationAudioIds.isNotEmpty()) {
+                navigationAudioIds.clear()
+                runCatching { onNavigationAudible(null) }
+            }
+        }
         synchronized(videoOwnershipLock) {
             videoClosed = true
             videoDecoders.entries.toList().forEach { (type, decoder) -> retire(type, decoder) }
-            synchronized(mirrorLock) {
-                mirrorDecoders.values.forEach(VideoDecoder::close)
-                mirrorDecoders.clear()
-                mirrorSurfaces.clear()
-            }
+            mirrorDecoders.keys.toList().forEach(::retireMirror)
+            mirrorSurfaces.clear()
+            surfaces.clear()
+            defaultSurface = null
+            lastVideoConfig.clear()
+            pendingVideoCodec.clear()
         }
         synchronized(screenStateLock) {
             activeScreenTypes.forEach { screenStreamActiveChanged?.invoke(it, false) }
@@ -547,7 +571,6 @@ class AndroidMediaSink(
         pacingDelayNanos = if (type == MAIN_SCREEN_TYPE && statsLabel == null) videoPacingDelayMillis * 1_000_000L else 0L,
     ).also { if (startImmediately) it.start() }
 
-    @Synchronized
     private fun audioRenderer(id: AudioStreamId, format: AudioFormat): AudioRenderer {
         val existing = audioRenderers[id]
         if (existing?.format == format) return existing

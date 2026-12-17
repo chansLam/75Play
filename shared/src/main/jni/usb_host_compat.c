@@ -205,7 +205,9 @@ Java_com_shilapi_xcertplay_transport_LegacyUsbHostNative_bulkTransfer(
 
     int result = ioctl(file_descriptor, USBDEVFS_BULK, &bulk);
     int saved_errno = errno;
-    (*env)->ReleaseByteArrayElements(env, data, buffer, result >= 0 ? 0 : JNI_ABORT);
+    /* OUT transfers only read the Java buffer. Copy back successful IN transfers only. */
+    const int copy_back = (endpoint & 0x80) != 0 && result >= 0;
+    (*env)->ReleaseByteArrayElements(env, data, buffer, copy_back ? 0 : JNI_ABORT);
 
     if (result < 0) return saved_errno != 0 ? -saved_errno : -EIO;
     return result;

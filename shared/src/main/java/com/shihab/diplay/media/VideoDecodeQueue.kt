@@ -92,8 +92,13 @@ internal class VideoDecodeQueue(
     private val available = lock.newCondition()
     private var pendingFrames = 0
     private var pendingBytes = 0L
+    private var finished = false
 
     fun offer(job: VideoJob): Unit = lock.withLock {
+        if (finished) {
+            releaseJob(job)
+            return
+        }
         if (job is VideoJob.Frame) {
             val bytes = job.length.coerceIn(0, job.nalus.size)
             if (pendingFrames >= maxFrames || pendingBytes + bytes > maxBytes) {
@@ -187,7 +192,7 @@ internal class VideoDecodeQueue(
     fun poll(timeoutMillis: Long): VideoJob? = lock.withLock {
         var remaining = TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         while (jobs.isEmpty()) {
-            if (remaining <= 0) return null
+            if (finished || remaining <= 0) return null
             remaining = available.awaitNanos(remaining)
         }
         val job = jobs.removeFirst()
@@ -196,6 +201,26 @@ internal class VideoDecodeQueue(
             pendingBytes -= job.length.coerceIn(0, job.nalus.size)
         }
         job
+    }
+
+    /** Called only after the worker releases its codec. Late detaches are now safe to acknowledge. */
+    fun finish() = lock.withLock {
+        finished = true
+        while (jobs.isNotEmpty()) releaseJob(jobs.removeFirst())
+        pendingFrames = 0
+        pendingBytes = 0L
+        available.signalAll()
+    }
+
+    private fun releaseJob(job: VideoJob) {
+        when (job) {
+            is VideoJob.DetachSurface -> job.request.complete(DetachOutcome.RELEASED)
+            is VideoJob.Frame -> {
+                VideoFrameBuffers.give(job.nalus)
+                job.recycle()
+            }
+            else -> Unit
+        }
     }
 
     fun drain(): List<VideoJob> = lock.withLock {

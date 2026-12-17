@@ -37,8 +37,7 @@ import org.robolectric.annotation.Implements
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, shadows = [CarHotspotFallbackTest.ApState::class,
-    CarHotspotFallbackTest.ManualAttachment::class, CarHotspotFallbackTest.ExistingAttachment::class,
-    CarHotspotAdbGrantTest.WritePermission::class])
+    CarHotspotFallbackTest.ManualAttachment::class, CarHotspotFallbackTest.ExistingAttachment::class])
 class CarHotspotFallbackTest {
     private val app get() = RuntimeEnvironment.getApplication()
 

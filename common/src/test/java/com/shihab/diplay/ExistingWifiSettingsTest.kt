@@ -22,6 +22,22 @@ class ExistingWifiSettingsTest {
         app.getSharedPreferences("xcertplay_airplay", 0).edit().clear().commit()
     }
 
+    @Test fun openNetworkIsDifferentFromMissingOrDifferentSsid() {
+        assertNull(AirPlayPersistence.passwordForWifi(app, "Pocket"))
+        AirPlayPersistence.saveExistingWifiCredentials(app, "Pocket", "")
+        assertEquals("", AirPlayPersistence.passwordForWifi(app, "Pocket"))
+        assertNull(AirPlayPersistence.passwordForWifi(app, "pocket"))
+    }
+
+    @Test fun failureOnlyInvalidatesTheMatchingPassword() {
+        AirPlayPersistence.saveExistingWifiCredentials(app, "Pocket", "new-password")
+        AirPlayPersistence.forgetFailedWifiPassword(app, "Other", "new-password")
+        AirPlayPersistence.forgetFailedWifiPassword(app, "Pocket", "old-password")
+        assertEquals("new-password", AirPlayPersistence.passwordForWifi(app, "Pocket"))
+        AirPlayPersistence.forgetFailedWifiPassword(app, "Pocket", "new-password")
+        assertNull(AirPlayPersistence.passwordForWifi(app, "Pocket"))
+    }
+
     @Test fun modeAndCredentialsSurviveSwitchesWithoutOverwritingCarHotspot() {
         AirPlayPersistence.saveManualHotspotSsid(app, "Car hotspot")
         AirPlayPersistence.saveManualHotspotPassphrase(app, "car-password")

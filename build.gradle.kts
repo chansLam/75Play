@@ -52,5 +52,9 @@ subprojects {
     tasks.withType<Test>().configureEach {
         maxParallelForks = 1
         jvmArgs("-Xmx512m", "-XX:+UseSerialGC")
+        // Robolectric downloads Android SDK jars independently of Gradle repositories.
+        if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+            systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
+        }
     }
 }

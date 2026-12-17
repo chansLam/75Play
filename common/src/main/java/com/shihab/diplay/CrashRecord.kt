@@ -9,11 +9,7 @@ import java.io.File
 import java.util.Collections
 import java.util.IdentityHashMap
 
-/**
- * Keeps DiPlay's last uncaught exception so the next diagnostic report shows where it crashed. Android 11+ only
- * records `reason=java_crash`, which left a crash inside the DiYou launcher card without a cause (#463). The record
- * stays on the head unit, and the report redacts it like any log line.
- */
+/** Redact before writing the last crash and again when reading older installations' reports. */
 internal object CrashRecord {
     private const val FILE = "logs/last-crash.txt"
     private const val MAX_CAUSES = 4
@@ -38,23 +34,27 @@ internal object CrashRecord {
     }
 
     internal fun format(threadName: String, error: Throwable, atMillis: Long): String = buildString {
-        appendLine("crash atEpochMs=$atMillis thread=${threadName.take(40)}")
+        appendLine("crash atEpochMs=$atMillis thread=${DiagnosticRedactor.redact(threadName)?.take(40) ?: "[omitted]"}")
         val seen = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
         var current: Throwable? = error
         while (current != null && seen.size < MAX_CAUSES && seen.add(current)) {
-            val message = current.message?.lineSequence()?.firstOrNull()?.take(MAX_MESSAGE)
+            val message = current.message?.let(DiagnosticRedactor::redact)?.take(MAX_MESSAGE)
             appendLine((if (seen.size == 1) "" else "caused by ") + current.javaClass.name + (message?.let { ": $it" } ?: ""))
+            fun appendFrame(frame: StackTraceElement) {
+                DiagnosticRedactor.redact("  at $frame")?.let { appendLine(it) }
+            }
             val frames = current.stackTrace
-            frames.take(MAX_FRAMES).forEach { appendLine("  at $it") }
+            frames.take(MAX_FRAMES).forEach(::appendFrame)
             // A crash inside a framework call fills the first frames with Android's own; the DiYou card's
             // startActivity crash (#463) lost the DiPlay code that called it. Keep the first few of ours.
-            val rest = frames.drop(MAX_FRAMES)
-            val own = rest.filter(::ownFrame).take(MAX_OWN_FRAMES)
+            val rest = frames.asSequence().drop(MAX_FRAMES)
+            val own = rest.filter(::ownFrame).take(MAX_OWN_FRAMES).toList()
             if (own.isNotEmpty()) {
                 appendLine("  ... DiPlay frames further down:")
-                own.forEach { appendLine("  at $it") }
+                own.forEach(::appendFrame)
             }
-            if (rest.size > own.size) appendLine("  ... ${rest.size - own.size} more")
+            val omitted = frames.size - MAX_FRAMES - own.size
+            if (omitted > 0) appendLine("  ... ${omitted} more")
             current = current.cause
         }
     }

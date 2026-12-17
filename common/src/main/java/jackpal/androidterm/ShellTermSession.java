@@ -16,8 +16,6 @@
 
 package jackpal.androidterm;
 
-import android.os.Handler;
-import android.os.Message;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import jackpal.androidterm.compat.FileCompat;
@@ -37,19 +35,6 @@ public class ShellTermSession extends GenericTermSession {
 
     private String mInitialCommand;
 
-    private static final int PROCESS_EXITED = 1;
-    private Handler mMsgHandler = new Handler() {
-        @Override
-        public void handleMessage(Message msg) {
-            if (!isRunning()) {
-                return;
-            }
-            if (msg.what == PROCESS_EXITED) {
-                onProcessExit((Integer) msg.obj);
-            }
-        }
-    };
-
     public ShellTermSession(TermSettings settings, String initialCommand) throws IOException {
         super(ParcelFileDescriptor.open(new File("/dev/ptmx"), ParcelFileDescriptor.MODE_READ_WRITE),
                 settings, false);
@@ -67,7 +52,7 @@ public class ShellTermSession extends GenericTermSession {
                 Log.i(TermDebug.LOG_TAG, "waiting for: " + mProcId);
                 int result = TermExec.waitFor(mProcId);
                 Log.i(TermDebug.LOG_TAG, "Subprocess exited: " + result);
-                mMsgHandler.sendMessage(mMsgHandler.obtainMessage(PROCESS_EXITED, result));
+                notifyProcessExit();
             }
         };
         mWatcherThread.setName("Process watcher");
@@ -127,6 +112,7 @@ public class ShellTermSession extends GenericTermSession {
 
     @Override
     public void initializeEmulator(int columns, int rows) {
+        if (isFinished() || isRunning()) return;
         super.initializeEmulator(columns, rows);
 
         mWatcherThread.start();
@@ -212,12 +198,9 @@ public class ShellTermSession extends GenericTermSession {
         return result;
     }
 
-    private void onProcessExit(int result) {
-        onProcessExit();
-    }
-
     @Override
     public void finish() {
+        if (isFinished()) return;
         hangupProcessGroup();
         super.finish();
     }

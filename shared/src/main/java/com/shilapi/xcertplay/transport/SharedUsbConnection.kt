@@ -45,7 +45,6 @@ internal interface SharedUsbConnection {
 
     fun claimInterface(usbInterface: UsbInterface, force: Boolean): Boolean
     fun releaseInterface(usbInterface: UsbInterface): Boolean
-    fun setInterface(usbInterface: UsbInterface): Boolean
 
     fun queue(request: UsbRequest, buffer: ByteBuffer): Boolean
     fun await(request: UsbRequest, timeoutMillis: Long): UsbRequest

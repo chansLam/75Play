@@ -817,10 +817,10 @@ public abstract class DNSRecord extends DNSEntry {
                 // tiebreaker test
                 if (info.isProbing() && comparison > 0) {
                     // We lost the tie-break
-                    String oldName = info.getQualifiedName().toLowerCase();
+                    String oldName = info.getQualifiedName().toLowerCase(java.util.Locale.ROOT);
                     info.setName(NameRegister.Factory.getRegistry().incrementName(dns.getLocalHost().getInetAddress(), info.getName(), NameRegister.NameType.SERVICE));
                     dns.getServices().remove(oldName);
-                    dns.getServices().put(info.getQualifiedName().toLowerCase(), info);
+                    dns.getServices().put(info.getQualifiedName().toLowerCase(java.util.Locale.ROOT), info);
                     logger.debug("handleQuery() Lost tie break: new unique name chosen:{}", info.getName());
 
                     // We revert the state to start probing again with the new name
@@ -844,10 +844,10 @@ public abstract class DNSRecord extends DNSEntry {
                 logger.debug("handleResponse() Denial detected");
 
                 if (info.isProbing()) {
-                    String oldName = info.getQualifiedName().toLowerCase();
+                    String oldName = info.getQualifiedName().toLowerCase(java.util.Locale.ROOT);
                     info.setName(NameRegister.Factory.getRegistry().incrementName(dns.getLocalHost().getInetAddress(), info.getName(), NameRegister.NameType.SERVICE));
                     dns.getServices().remove(oldName);
-                    dns.getServices().put(info.getQualifiedName().toLowerCase(), info);
+                    dns.getServices().put(info.getQualifiedName().toLowerCase(java.util.Locale.ROOT), info);
                     logger.debug("handleResponse() New unique name chose:{}", info.getName());
 
                 }

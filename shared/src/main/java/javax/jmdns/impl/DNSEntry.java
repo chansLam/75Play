@@ -57,9 +57,9 @@ public abstract class DNSEntry {
         String domain = _qualifiedNameMap.get(Fields.Domain);
         String protocol = _qualifiedNameMap.get(Fields.Protocol);
         String application = _qualifiedNameMap.get(Fields.Application);
-        String instance = _qualifiedNameMap.get(Fields.Instance).toLowerCase();
+        String instance = _qualifiedNameMap.get(Fields.Instance).toLowerCase(java.util.Locale.ROOT);
         _type = buildType(application, protocol, domain);
-        _key = (!instance.isEmpty() ? instance + "." + _type : _type).toLowerCase();
+        _key = (!instance.isEmpty() ? instance + "." + _type : _type).toLowerCase(java.util.Locale.ROOT);
     }
 
     private String buildType(String application, String protocol, String domain) {

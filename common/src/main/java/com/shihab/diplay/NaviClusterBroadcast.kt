@@ -3,6 +3,7 @@ package com.shihab.diplay
 
 import android.content.Context
 import android.content.Intent
+import java.io.Closeable
 import com.shihab.diplay.glance.CarPlayGlance
 import com.shihab.diplay.glance.CarPlayGlance.Snapshot
 import com.shihab.diplay.util.AppLog
@@ -40,63 +41,56 @@ object NaviClusterBroadcast {
     private const val EXTRA_KEY_TYPE_ALIAS = "KEY_TYPE"
     private const val EXTRA_TYPE = "TYPE"
 
-    @Volatile
-    private var attached = false
-
-    @Volatile
-    private var attachedApp: Context? = null
-
+    private var subscription: Closeable? = null
+    private var hosts = 0
+    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    // Expiry must also clear the dash when no desktop widget is installed.
+    private val expiry = object : Runnable {
+        override fun run() {
+            CarPlayGlance.snapshot()
+            synchronized(NaviClusterBroadcast) {
+                if (lastSent != null) main.postDelayed(this, 1000L)
+            }
+        }
+    }
     private var lastSent: Snapshot? = null
     private var lastManeuver: Int? = null
 
-    /**
-     * Subscribes to [CarPlayGlance] and forwards each guidance update as a 2002 turn broadcast,
-     * and connected/disconnected as 2000 start/stop. Safe to call more than once.
-     */
-    fun attach(context: Context) {
-        if (attached) return
-        attached = true
-        attachedApp = context.applicationContext
-        CarPlayGlance.listener = ::onSnapshot
-        // Initial state, in case a route was already active before we subscribed.
-        val snap = CarPlayGlance.snapshot()
-        if (snap.connected) sendTurn(app = attachedApp ?: return, snap)
-    }
-
-    /** Detaches the subscription. */
-    fun detach() {
-        attached = false
-        attachedApp = null
-        CarPlayGlance.listener = null
-    }
-
-    /** Tells the cluster the route is over: 2000 / TYPE=7 (退出导航). */
-    fun clear(context: Context) {
+    /** A parked session still drives the cluster. Overlapping hosts share the same subscription. */
+    @Synchronized fun attach(context: Context): Closeable {
         val app = context.applicationContext
-        app.sendBroadcast(buildIntent(KEY_NAV_STATE, type = 7))
+        hosts++
+        if (subscription == null) {
+            subscription = CarPlayGlance.subscribe { onSnapshot(app, it) }
+            onSnapshot(app, CarPlayGlance.snapshot())
+        }
+        var released = false
+        return Closeable {
+            synchronized(this) {
+                if (!released) {
+                    released = true
+                    hosts--
+                    if (hosts == 0) onSnapshot(app, CarPlayGlance.snapshot())
+                }
+            }
+        }
+    }
+
+    @Synchronized fun clear(context: Context) {
+        context.applicationContext.sendBroadcast(buildIntent(KEY_NAV_STATE, type = 7))
+        main.removeCallbacks(expiry)
         lastSent = null
         lastManeuver = null
     }
 
-    private fun onSnapshot(snap: Snapshot) {
-        val app = attachedApp ?: return
-        if (!snap.connected) {
-            // CarPlay disconnected: tell the cluster the route is over.
-            if (lastSent != null) {
-                app.sendBroadcast(buildIntent(KEY_NAV_STATE, type = 7))
-                lastSent = null
-                lastManeuver = null
-            }
-            return
+    @Synchronized private fun onSnapshot(app: Context, snap: Snapshot) {
+        if (subscription == null) return
+        if (!snap.connected && hosts == 0) {
+            subscription?.close()
+            subscription = null
         }
-        // Route ended but CarPlay is still connected: maneuverType goes null, so the dash
-        // would keep the last arrow forever. Send 2000/TYPE=7 to clear it.
-        if (snap.maneuverType == null) {
-            if (lastSent != null) {
-                app.sendBroadcast(buildIntent(KEY_NAV_STATE, type = 7))
-                lastSent = null
-                lastManeuver = null
-            }
+        if (!snap.connected || snap.maneuverType == null) {
+            if (lastSent != null) clear(app)
             return
         }
         sendTurn(app, snap)
@@ -104,7 +98,12 @@ object NaviClusterBroadcast {
 
     private fun sendTurn(app: Context, snap: Snapshot) {
         val maneuver = snap.maneuverType ?: return
-        if (maneuver == lastManeuver && snap == lastSent) return
+        val previous = lastSent
+        if (maneuver == lastManeuver && previous != null &&
+            previous.distanceMeters == snap.distanceMeters && previous.remainingMeters == snap.remainingMeters &&
+            previous.remainingSeconds == snap.remainingSeconds && previous.currentRoad == snap.currentRoad &&
+            previous.road == snap.road
+        ) return
 
         // Navigation session just started (first turn of a route): send 2000/TYPE=1
         // (NAVIGATION_START) so CoagentService clears the MCU speed-limit state via
@@ -112,6 +111,7 @@ object NaviClusterBroadcast {
         // triggers it; subsequent turns and the cleared (null maneuver) state don't.
         if (lastManeuver == null) {
             app.sendBroadcast(buildIntent(KEY_NAV_STATE, type = 1))
+            main.postDelayed(expiry, 1000L)
         }
         lastManeuver = maneuver
         lastSent = snap
@@ -124,7 +124,7 @@ object NaviClusterBroadcast {
         intent.putExtra("rg_on_current_road_name", snap.currentRoad)
         intent.putExtra("rg_on_next_road_name", snap.road) // the road the next maneuver turns onto
         app.sendBroadcast(intent)
-        AppLog.i(TAG, "sent 2002 turn=$maneuver dist=${snap.distanceMeters} road=${snap.road}")
+        AppLog.i(TAG, "sent 2002 turn=$maneuver dist=${snap.distanceMeters}")
     }
 
     /**

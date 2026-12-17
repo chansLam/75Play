@@ -72,7 +72,7 @@ internal class HostSessionLifecycle(private val host: CarPlayHostActivity) {
                 }
             },
             onMediaAudioChanged = CarPlayMediaKeys::onMediaAudioChanged,
-            onNavigationAudible = CarPlayVolumeTarget::navigation,
+            onNavigationAudible = CarPlayVolumeTarget.navigationListener(),
             callEchoCancellation = AirPlayPersistence.loadCallEchoCancellation(this),
             callVoiceFilter = false,
             callSpeakerphone = { AirPlayPersistence.loadCallSpeakerphone(this) },
@@ -261,7 +261,7 @@ internal class HostSessionLifecycle(private val host: CarPlayHostActivity) {
         videoView?.post {
             val view = videoView ?: return@post
             if (view.width > 0 && view.height > 0) {
-                sessionScheduleDisplaySize(view.width, view.height)
+                hostDisplayLayout.scheduleDisplaySize(view.width, view.height)
             }
         }
 
@@ -361,9 +361,7 @@ internal class HostSessionLifecycle(private val host: CarPlayHostActivity) {
         sink = renderer
         attachCurrentVideoSurface()
         val media = createMediaEngine(renderer)
-        val pairings = AirPlayPersistence.loadPairings(this) { id, key ->
-            AirPlayPersistence.savePairing(this, id, key)
-        }
+        val pairings = CarPlaySessionFactory.sessionPairings(this)
         val next = CarPlayController(
             context = this,
             config = config,
@@ -412,40 +410,47 @@ internal class HostSessionLifecycle(private val host: CarPlayHostActivity) {
             }
     }
 
+    private val retryAdoption = Runnable { maybeStart() }
+
+    fun cancelPendingStart() {
+        host.mainHandler.removeCallbacks(retryAdoption)
+        host.hostDisplayLayout.cancelPendingSize()
+    }
+
     fun maybeStart() {
         with(host) {
-
-        if (shuttingDown.get()) return
-        if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
-            if (!adopt()) mainHandler.postDelayed({ maybeStart() }, 500)
-            return
-        }
-        if (controller == null && adopt()) return
-        // The video view is chosen once per activity; a changed video surface setting needs a new one.
-        if (controller == null && AirPlayPersistence.loadSmoothVideo(this) != smoothVideo) {
-            appendLog("Video surface setting changed; rebuilding the video view")
-            // No session runs here, but a restart keeps this host as the session owner; the new instance
-            // must be able to start its own.
-            if (CarPlayBackgroundSession.isOwner(this)) CarPlayBackgroundSession.clear()
-            recreate()
-            return
-        }
-        val size = activeDisplaySize ?: return
-        val transportReady = if (wirelessEnabled) wirelessPermissionsReady else wirelessReady
-        val locationReady = !locationReportingEnabled || locationPermissionAvailable
-        if (
-            !transportReady ||
-            !locationReady ||
-            !microphonePermissionResolved ||
-            shuttingDown.get() ||
-            handshakeResetInProgress ||
-            pendingDisplaySize != null ||
-            controller != null
-        ) {
-            return
-        }
-        start(size)
+            mainHandler.removeCallbacks(retryAdoption)
+            if (shuttingDown.get() || isFinishing || isDestroyed) return
+            if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
+                if (!adopt()) mainHandler.postDelayed(retryAdoption, 500)
+                return
             }
+            if (controller == null && adopt()) return
+            // The video view is chosen once per activity; a changed video surface setting needs a new one.
+            if (controller == null && AirPlayPersistence.loadSmoothVideo(this) != smoothVideo) {
+                appendLog("Video surface setting changed; rebuilding the video view")
+                // No session runs here, but a restart keeps this host as the session owner; the new instance
+                // must be able to start its own.
+                if (CarPlayBackgroundSession.isOwner(this)) CarPlayBackgroundSession.clear()
+                recreate()
+                return
+            }
+            val size = activeDisplaySize ?: return
+            val transportReady = if (wirelessEnabled) wirelessPermissionsReady else wirelessReady
+            val locationReady = !locationReportingEnabled || locationPermissionAvailable
+            if (
+                !transportReady ||
+                !locationReady ||
+                !microphonePermissionResolved ||
+                shuttingDown.get() ||
+                handshakeResetInProgress ||
+                hostDisplayLayout.hasPendingSize ||
+                controller != null
+            ) {
+                return
+            }
+            start(size)
+        }
     }
 
     /** Drop this Activity as session owner without closing the controller. */
@@ -453,6 +458,7 @@ internal class HostSessionLifecycle(private val host: CarPlayHostActivity) {
         with(host) {
             if (sessionTeardownStarted.get()) return
             shuttingDown.set(true)
+            cancelPendingStart()
             reconnectRunnable?.let { mainHandler.removeCallbacks(it) }
             reconnectRunnable = null
             reconnectScheduled = false

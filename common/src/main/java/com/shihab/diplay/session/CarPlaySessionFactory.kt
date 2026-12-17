@@ -191,6 +191,13 @@ internal class CarPlaySessionBuilt(
  * its richer [AirPlayConfig] / sink callbacks; those stay on the Activity.
  */
 internal object CarPlaySessionFactory {
+    fun sessionPairings(context: Context): com.shihab.diplay.airplay.PairingStore {
+        val app = context.applicationContext
+        return AirPlayPersistence.loadPairings(app) { id, key ->
+            AirPlayPersistence.savePairing(app, id, key)
+        }
+    }
+
 
     /**
      * Builds the full CarPlay controller stack without any View/Activity, so
@@ -306,9 +313,7 @@ internal object CarPlaySessionFactory {
             audioCaptureDirectory = null,
             callSpeakerphone = AirPlayPersistence.loadCallSpeakerphone(ctx),
         )
-        val pairings = AirPlayPersistence.loadPairings(ctx) { id, key ->
-            AirPlayPersistence.savePairing(ctx, id, key)
-        }
+        val pairings = sessionPairings(ctx)
 
         val wirelessHotspotMode = inputs.wirelessHotspotMode
         val reporter: (CarPlayStatus) -> Unit = { status ->
@@ -490,7 +495,7 @@ internal object CarPlaySessionFactory {
         onScreenStreamActiveChanged = { _, _ -> },
         // Only a SurfaceView honours release timestamps; smooth video always selects one.
         videoPacingDelayMillis = videoPacingDelayMillis(smoothVideo, fps),
-        onNavigationAudible = CarPlayVolumeTarget::navigation,
+        onNavigationAudible = CarPlayVolumeTarget.navigationListener(),
     )
 }
 

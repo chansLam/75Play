@@ -389,7 +389,7 @@ public class JmmDNSImpl implements JmmDNS, NetworkTopologyListener, ServiceInfoI
      */
     @Override
     public void addServiceListener(String type, ServiceListener listener) {
-        final String loType = type.toLowerCase();
+        final String loType = type.toLowerCase(java.util.Locale.ROOT);
         List<ServiceListener> list = _serviceListeners.get(loType);
         if (list == null) {
             _serviceListeners.putIfAbsent(loType, new LinkedList<>());
@@ -413,7 +413,7 @@ public class JmmDNSImpl implements JmmDNS, NetworkTopologyListener, ServiceInfoI
      */
     @Override
     public void removeServiceListener(String type, ServiceListener listener) {
-        String loType = type.toLowerCase();
+        String loType = type.toLowerCase(java.util.Locale.ROOT);
         List<ServiceListener> list = _serviceListeners.get(loType);
         if (list != null) {
             synchronized (list) {

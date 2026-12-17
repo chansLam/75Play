@@ -5,6 +5,40 @@ import org.junit.Test
 import java.nio.file.Files
 
 class DiagnosticRedactorTest {
+    @Test fun crashStorageRedactsEachFieldBeforeTruncation() {
+        val error = IllegalArgumentException("Authorization: Bearer sample-secret", RuntimeException("peer=192.168.1.2"))
+        error.stackTrace = arrayOf(StackTraceElement("sample.C", "run", "cookie=sample-secret", 7))
+        val record = CrashRecord.format("name = sample-secret", error, 10)
+        assertFalse(record.contains("sample-secret"))
+        assertFalse(record.contains("192.168.1.2"))
+        assertTrue(record.contains("IllegalArgumentException"))
+        assertTrue(record.contains("caused by java.lang.RuntimeException"))
+        assertTrue(record.contains("peer=[ip]"))
+    }
+
+    @Test fun sensitiveFieldsWithWhitespaceOrQuotesAreDropped() {
+        for (field in listOf("Authorization: Bearer", "cookie =", "PSK :", "peerName =",
+            "payload =", "body :", "hex =", "\"access_token\":", "\"deviceName\":", "api_key =")) {
+            assertNull(field, DiagnosticRedactor.redact(field + " sample"))
+        }
+        assertNull(DiagnosticRedactor.redact("event\u2028extra"))
+        assertNull(DiagnosticRedactor.redact("x".repeat(5000)))
+    }
+
+    @Test fun rejectedHeadersNeverReachCurrentOrArchivedLogs() {
+        val folder = Files.createTempDirectory("diplay-header-test").toFile()
+        try {
+            SessionLogFile(folder.resolve("diplay.log")).use { log ->
+                log.reset("password=secret")
+                log.append("connected")
+                log.reset("second session")
+                assertTrue(log.flush())
+                assertTrue(folder.resolve("previous.log").readText().contains("connected"))
+                assertFalse(folder.listFiles()!!.any { it.readText().contains("secret") })
+            }
+        } finally { folder.deleteRecursively() }
+    }
+
     @Test fun additionalTroubleshootingMetadataSurvivesSavedReportWithoutPayloads() {
         val lines = listOf(
             "wireless startup elapsedMs=10000 authenticated=true wifiConfigs=2 startRequests=1 tcpAccepted=0 sessionActive=false waitingFor=WiFi_discovery_or_AirPlay_TCP startRequestAgeMs=9000 firstTcpAfterStartMs=none",

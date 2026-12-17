@@ -43,7 +43,7 @@ class ServiceTypeDecoder {
 
         String casePreservedType = type;
 
-        String aType = type.toLowerCase();
+        String aType = type.toLowerCase(java.util.Locale.ROOT);
         String application = aType;
         String protocol = "";
         String subtype = "";

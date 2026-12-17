@@ -42,6 +42,8 @@ class LockdownPairRecord private constructor(
     private val storedRootCertificatePem = rootCertificatePem.copyOf()
 
     val devicePublicKeyPem: ByteArray get() = storedDevicePublicKeyPem.copyOf()
+    internal fun pairedDeviceKey(): RSAPublicKey =
+        CertificateMaterialGenerator.parsePkcs1RsaPublicKey(storedDevicePublicKeyPem)
     val deviceCertificatePem: ByteArray get() = storedDeviceCertificatePem.copyOf()
     val hostPrivateKeyPem: ByteArray get() = storedHostPrivateKeyPem.copyOf()
     val hostCertificatePem: ByteArray get() = storedHostCertificatePem.copyOf()
@@ -293,7 +295,7 @@ private object CertificateMaterialGenerator {
         if (critical) sequence(objectIdentifier(oid), boolean(true), octetString(value))
         else sequence(objectIdentifier(oid), octetString(value))
 
-    private fun parsePkcs1RsaPublicKey(pem: ByteArray): RSAPublicKey {
+    fun parsePkcs1RsaPublicKey(pem: ByteArray): RSAPublicKey {
         val text = pem.toString(StandardCharsets.US_ASCII).trim()
         val begin = "-----BEGIN RSA PUBLIC KEY-----"
         val end = "-----END RSA PUBLIC KEY-----"

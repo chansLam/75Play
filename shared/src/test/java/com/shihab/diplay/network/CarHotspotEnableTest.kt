@@ -11,7 +11,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 class CarHotspotEnableTest {
-    @Test fun enableShortCircuitsWhenAlreadyOnIsReportedViaStatus() {
+    @Test fun unsupportedSdkReturnsFailureWithoutTogglingStation() {
         // Without a real SoftAP on the emulator, enableIfPossible may fail; the API must still
         // return a structured Result (not throw) for blank credentials.
         val result = CarHotspotEnable.enable(
@@ -21,7 +21,8 @@ class CarHotspotEnableTest {
             waitUntilReadyMs = 0L,
         )
         assertTrue(result.diagnostic.isNotBlank())
-        assertEquals(result.ok, result.ok) // structured result always present
+        assertEquals(false, result.ok)
+        assertEquals("unsupported sdk", result.diagnostic)
     }
 
     @Test fun wifiConfigurationKeepsRawPassphraseWithoutQuotes() {

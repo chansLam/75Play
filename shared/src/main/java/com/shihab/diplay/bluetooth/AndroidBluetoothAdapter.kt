@@ -62,6 +62,7 @@ class AndroidBluetoothAdapter(
         adapter?.isEnabled == true
     }.getOrDefault(false)
 
+    @android.annotation.SuppressLint("MissingPermission") // KitKat grants the manifest permissions at install time.
     override fun enable(): Boolean = runCatching {
         val a = adapter ?: return false
         if (a.isEnabled) {
@@ -72,6 +73,7 @@ class AndroidBluetoothAdapter(
 
     override fun getAdapterName(): String = adapterName
 
+    @android.annotation.SuppressLint("MissingPermission") // KitKat grants the manifest permissions at install time.
     override fun getPairedDevices(): List<CarPlayBluetoothDevice> {
         val a = adapter ?: return emptyList()
         return runCatching {
@@ -233,6 +235,7 @@ class AndroidBluetoothAdapter(
         }
     }
 
+    @android.annotation.SuppressLint("MissingPermission") // KitKat grants the manifest permissions at install time.
     private fun connectSocket(
         device: BluetoothDevice,
         adapter: BluetoothAdapter,

@@ -6,7 +6,9 @@ An open-source CarPlay receiver for the factory head unit (`OS_S311-WT` · Andro
 
 > Independent implementation, **not** Apple-certified, not affiliated with Apple or Changan. Set up while safely parked.
 >
-> Modified and optimized from [DiPlay-Legacy-Android](https://github.com/programmerguohuajing/DiPlay-Legacy-Android). Current release **v2.0.6-beta** — see [CHANGELOG](CHANGELOG.md). In-app updates do not offer this preview.
+> Modified and optimized from [DiPlay-Legacy-Android](https://github.com/programmerguohuajing/DiPlay-Legacy-Android). Current stable version **v2.0.6**.
+
+This release improves video recovery when returning to CarPlay from the home screen. It also reduces false stall detection after a still picture and cuts unnecessary USB buffer copies and log writes. See the [changelog](CHANGELOG.md#206).
 
 [Download APK](https://github.com/chansLam/75Play/releases) · [Project site](https://chansLam.github.io/75Play/en/) · [中文](README.md)
 

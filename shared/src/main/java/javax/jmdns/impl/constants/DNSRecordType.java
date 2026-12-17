@@ -292,7 +292,7 @@ public enum DNSRecordType {
      */
     public static DNSRecordType typeForName(String name) {
         if (name != null) {
-            String lowerCaseName = name.toLowerCase();
+            String lowerCaseName = name.toLowerCase(java.util.Locale.ROOT);
             for (DNSRecordType recordType : DNSRecordType.values()) {
                 if (recordType.externalName.equals(lowerCaseName)) return recordType;
             }

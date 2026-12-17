@@ -51,4 +51,20 @@ class DecoderStallRebuildTrackerTest {
     fun thresholdIsThree() {
         assertEquals(3, DecoderStallRebuildTracker.REBUILD_AFTER_STALLS)
     }
+
+    @Test fun stillPictureAndResumeDoNotCountAsContinuousStalls() {
+        val pending = PendingVideoOutput(stillGapNs = 500, stallNs = 2500)
+        pending.queued(0)
+        pending.queued(50)
+        assertFalse(pending.stalled(4000))
+        pending.queued(4000)
+        pending.queued(4050)
+        assertFalse(pending.stalled(4050))
+        for (time in 4500L..6500L step 500L) pending.queued(time)
+        assertTrue(pending.stalled(6500))
+        pending.clear()
+        pending.queued(6510)
+        pending.queued(6520)
+        assertFalse(pending.stalled(6520))
+    }
 }

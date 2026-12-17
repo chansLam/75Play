@@ -3,6 +3,7 @@
 
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Optional: shell status-bar cellular bars. Units without a radio hide the icon. -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
@@ -19,27 +20,7 @@
     <!-- Granted only when installed as a privileged system app (/system/priv-app via root).
          A normal sideload cannot hold it, so the reflective grant then simply fails and the
          system permission dialog is shown. -->
-    <uses-permission android:name="android.permission.MANAGE_USB" />
-    <queries>
-        <!-- Legacy OEM package query (not a BYD HUD product feature). Keep for HomeScreenMonitor tests / ROMs that still expose it. -->
-        <package android:name="com.byd.carsettings" />
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.HOME" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LAUNCHER" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.OPEN_DOCUMENT" />
-            <data android:mimeType="*/*" />
-        </intent>
-    </queries>
+    <uses-permission android:name="android.permission.MANAGE_USB" tools:ignore="ProtectedPermissions" />
     <application>
         <!-- KitKat (API < 21) media-button target for CarPlayMediaKeys' RemoteControlClient
              path: the system delivers registered media-button events to it explicitly. -->
@@ -68,8 +49,7 @@
         </provider>
         <activity android:name="com.shihab.diplay.DiPlayActivity"
             android:exported="true" android:launchMode="singleTop"
-            android:resizeableActivity="true"
-            android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:theme="@style/Theme.Xcertplay">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -84,9 +64,8 @@
         </activity>
         <activity
             android:name="com.shihab.diplay.CarAppLauncherActivity"
-            android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="false"
-            android:resizeableActivity="true"
             android:theme="@style/Theme.Xcertplay" />
         <service android:name="com.shihab.diplay.DiPlaySessionService" android:exported="false" />
         <!-- Restarted by the system after a crash so key-test mode cannot stay on. -->
@@ -112,10 +91,9 @@
         <activity
             android:name="com.shihab.diplay.CarPlayHostActivity"
             android:taskAffinity="${applicationId}.carplay"
-            android:configChanges="density|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+            android:configChanges="keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
             android:exported="false"
             android:launchMode="singleTask"
-            android:resizeableActivity="true"
             android:screenOrientation="fullSensor"
             android:theme="@style/Theme.Xcertplay.CarPlayHost"
             android:windowSoftInputMode="adjustResize">

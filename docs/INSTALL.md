@@ -1,6 +1,6 @@
 # 安装与使用
 
-面向 **长安 CS75 Plus 2020**（`OS_S311-WT` · Android 4.4.2 / API 19 · `armeabi-v7a`）。请在**安全停车**后操作。当前安装包为 **v2.0.6-beta**。
+面向 **长安 CS75 Plus 2020**（`OS_S311-WT` · Android 4.4.2 / API 19 · `armeabi-v7a`）。请在**安全停车**后操作。当前版本为 **v2.0.6 正式版**。
 
 独立开源接收端，**非** Apple 认证。画面固定全屏，SurfaceView，H.264。帧率可选 15 / 30 / 45 / 60，默认 **30 fps**。
 
@@ -18,8 +18,8 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/chansLam/75Play/releases) 下载 APK（文件名见 [`site/config.json`](../site/config.json)，当前 `75Play-v2.0.6-beta-release.apk`）。这是预发布，应用内更新不会推送。
-2. 若已安装**其他签名**的 75Play / 同类包，先彻底卸载。相同签名可覆盖安装。
+1. 从 [Releases](https://github.com/chansLam/75Play/releases) 选择已发布的签名包。v2.0.6 正式版的文件名为 `75Play-v2.0.6-release.apk`。请勿安装 Debug 包或未签名的体积试验包。
+2. 若已安装**其他签名**的 75Play / 同类包，先彻底卸载。相同签名可覆盖安装。如果已安装 2.0.6 测试版，请手动下载正式版覆盖安装，应用内更新不会提示同版本号的升级。
 3. 用车机文件管理器安装，或 `adb install -r <apk>`。**不要**装到 iPhone。
 4. 打开 75Play。KitKat 上车机权限多为安装时授予。关掉其他投屏 / 手机互联应用。
 

@@ -37,7 +37,6 @@ internal object AboutInfoBlock {
 
     private fun systemRows(ctx: Context): List<Pair<String, String?>> = listOf(
         ctx.getString(R.string.about_system_version) to releaseLabel(ctx),
-        ctx.getString(R.string.about_info_security) to securityPatch(),
         ctx.getString(R.string.about_info_storage) to storageLabel(ctx),
     )
 
@@ -104,11 +103,6 @@ internal object AboutInfoBlock {
         } else {
             ctx.getString(R.string.about_info_release, release, real)
         }
-    }
-
-    private fun securityPatch(): String? {
-        if (realSdkInt() < 23) return null
-        return blankToNull(Build.VERSION.SECURITY_PATCH)
     }
 
     private fun storageLabel(ctx: Context): String? = runCatching {

@@ -35,6 +35,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+          cache: gradle
 
       # Default packages include the removed "tools" package; install only platform-tools.
       - uses: android-actions/setup-android@v3

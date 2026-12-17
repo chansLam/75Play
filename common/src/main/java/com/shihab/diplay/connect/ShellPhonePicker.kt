@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothProfile
-import android.os.Build
 import androidx.fragment.app.FragmentActivity
 import com.shihab.diplay.ActiveSessionLog
 import com.shihab.diplay.AsyncDiagnosticLog
@@ -16,7 +15,6 @@ import com.shihab.diplay.ui.DiPlayDialog
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ThreadFactory
-import java.util.concurrent.TimeUnit
 import com.shihab.diplay.util.AppLog
 
 /**
@@ -36,23 +34,12 @@ class ShellPhonePicker(
         ThreadFactory { Thread(it, "shell-phone-picker").apply { isDaemon = true } },
     )
 
-    /**
-     * P1 leak兜底：executor 是 daemon 单线程池，DiPlayActivity.onDestroy 时 shutdown 兜底，
-     * 否则后台线程 + 对 Activity 的引用会泄漏。幂等，重复调用安全。
-     */
     fun shutdown() {
-        runCatching {
-            executor.shutdown()
-            if (!executor.awaitTermination(300, TimeUnit.MILLISECONDS)) {
-                executor.shutdownNow()
-            }
-        }
+        executor.shutdownNow()
     }
 
-    /** 连接流程在等用户选机。选完后由调用方决定是否立刻 `connect(true)`。 */
-    var pendingWireless = false
-
     /** 车机蓝牙若被关闭，后台自动打开，保证 CarPlay 无线连接可用。 */
+    @android.annotation.SuppressLint("MissingPermission") // KitKat grants the manifest permissions at install time.
     fun ensureEnabledAsync() {
         executor.execute {
             runCatching {
@@ -62,12 +49,8 @@ class ShellPhonePicker(
         }
     }
 
-    fun runOffMain(block: () -> Unit) {
-        executor.execute(block)
-    }
-
     /** The Bluetooth device that is currently connected (from the hybrid HSAE stack CarPlay uses). */
-    fun currentlyConnected(): Phone? = runCatching {
+    private fun currentlyConnected(): Phone? = runCatching {
         // Multiple devices can be connected at once (A2DP/HFP split). Prefer an already-connected
         // iPhone; fall back to the first connected device, then the adapter's own pick.
         val hybrid = com.shihab.diplay.bluetooth.CarPlayBluetoothManager.get(activity)
@@ -76,17 +59,6 @@ class ShellPhonePicker(
         val pick = iphone ?: connected.firstOrNull() ?: hybrid.getConnectedDevice()
         pick?.let { Phone(it.address.trim().uppercase(Locale.US), it.name, true) }
     }.getOrNull()
-
-    /**
-     * 无上次连接设备时：若车机已配对的设备恰好只有一个，则返回它用于自动连接；
-     * 配对为空或存在多个配对设备都返回 null（由调用方弹窗让用户选择）。
-     * 不按设备名判断是否为 iPhone（用户可能改名，按名字判断会失效）。
-     */
-    fun uniquePaired(): Phone? {
-        val adapter = BluetoothCompat.getAdapter(activity)
-        val devices = fetchDevices(adapter)
-        return if (devices.size == 1) devices.single() else null
-    }
 
     fun connectedDisplayName(): String {
         var name = currentlyConnected()?.name?.takeIf { it.isNotBlank() } ?: ""
@@ -111,20 +83,38 @@ class ShellPhonePicker(
         return name
     }
 
+    fun choose(current: () -> Boolean, onSaved: () -> Unit) =
+        resolve(false, current, onSaved)
+
+    fun resolveForConnection(current: () -> Boolean, onReady: () -> Unit) =
+        resolve(true, current, onReady)
+
     @SuppressLint("MissingPermission")
-    fun choose(onSaved: (startWireless: Boolean) -> Unit) {
-        val adapter = BluetoothCompat.getAdapter(activity)
-        if (adapter != null && !adapter.isEnabled) {
-            runCatching { adapter.enable() }
-        }
+    private fun resolve(automatic: Boolean, current: () -> Boolean, onReady: () -> Unit) {
+        if (executor.isShutdown) return
+        val hasSaved = DiPlayPreferences.phoneAddress(activity) != null
         executor.execute {
-            val devices = fetchDevices(adapter)
+            if (!current()) return@execute
+            val connected = if (automatic) currentlyConnected() else null
+            val devices = if (automatic && (connected != null || hasSaved)) emptyList() else {
+                val adapter = BluetoothCompat.getAdapter(activity)
+                runCatching { if (adapter != null && !adapter.isEnabled) adapter.enable() }
+                fetchDevices(adapter)
+            }
             activity.runOnUiThread {
-                if (!alive()) return@runOnUiThread
-                if (devices.isNotEmpty()) {
-                    showDialog(devices, onSaved)
-                } else {
-                    promptManual(onSaved)
+                if (!alive() || !current()) return@runOnUiThread
+                val select: (Phone) -> Unit = { phone ->
+                    if (alive() && current()) {
+                        DiPlayPreferences.savePhone(activity, phone.address, phone.name)
+                        onReady()
+                    }
+                }
+                when {
+                    connected != null -> select(connected)
+                    automatic && hasSaved -> onReady()
+                    automatic && devices.size == 1 -> select(devices.single())
+                    devices.isEmpty() -> promptManual(select)
+                    else -> showDialog(devices, select)
                 }
             }
         }
@@ -166,10 +156,8 @@ class ShellPhonePicker(
             for (device in bonded) {
                 put(device.address, device.name, isDeviceConnected(device))
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR2) {
-                for (device in BluetoothCompat.getConnectedGattDevices(activity)) {
-                    put(device.address, device.name, true)
-                }
+            for (device in BluetoothCompat.getConnectedGattDevices(activity)) {
+                put(device.address, device.name, true)
             }
             runCatching {
                 for (device in queryConnectedProfileDevices(adapter)) {
@@ -227,7 +215,7 @@ class ShellPhonePicker(
         return synchronized(connected) { connected.toSet() }
     }
 
-    private fun showDialog(devices: List<Phone>, onSaved: (startWireless: Boolean) -> Unit) {
+    private fun showDialog(devices: List<Phone>, select: (Phone) -> Unit) {
         val manualLabel = activity.getString(R.string.manual_input_mac)
         val options = devices.map { device ->
             val status = if (device.isConnected) " · ${activity.getString(R.string.bluetooth_device_connected)}" else ""
@@ -250,16 +238,14 @@ class ShellPhonePicker(
             current,
         ) { index ->
             if (index == devices.size) {
-                promptManual(onSaved)
+                promptManual(select)
             } else {
-                val device = devices[index]
-                DiPlayPreferences.savePhone(activity, device.address, device.name)
-                finishPick(onSaved)
+                select(devices[index])
             }
         }
     }
 
-    private fun promptManual(onSaved: (startWireless: Boolean) -> Unit) {
+    private fun promptManual(select: (Phone) -> Unit) {
         DiPlayDialog.showInput(
             activity,
             activity.getString(R.string.choose_your_iphone),
@@ -273,18 +259,11 @@ class ShellPhonePicker(
             },
             onSave = { mac ->
                 val raw = mac.trim().uppercase(Locale.US)
-                DiPlayPreferences.savePhone(activity, raw, "iPhone")
-                finishPick(onSaved)
+                select(Phone(raw, "iPhone", false))
             },
         )
     }
 
-    private fun finishPick(onSaved: (startWireless: Boolean) -> Unit) {
-        val start = pendingWireless
-        pendingWireless = false
-        onSaved(start)
-    }
-
     private fun alive(): Boolean =
-        !activity.isFinishing && (Build.VERSION.SDK_INT < 17 || !activity.isDestroyed)
+        !executor.isShutdown && !activity.isFinishing && !activity.isDestroyed
 }

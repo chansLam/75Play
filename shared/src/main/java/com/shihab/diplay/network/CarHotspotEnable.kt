@@ -3,7 +3,6 @@ package com.shihab.diplay.network
 import android.content.Context
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
-import android.os.Build
 import com.shihab.diplay.compat.realSdkInt
 
 /**
@@ -47,37 +46,57 @@ object CarHotspotEnable {
             log("CarHotspotEnable: already on")
             return Result(true, "already on")
         }
-        // Freescale shared radio: give STA a moment to drop before SoftAP bring-up.
-        val wifi = wifiManager(app)
-        @Suppress("DEPRECATION")
-        if (wifi != null && runCatching { wifi.isWifiEnabled }.getOrDefault(false)) {
-            @Suppress("DEPRECATION")
-            runCatching { wifi.isWifiEnabled = false }
-            log("CarHotspotEnable: STA disabled; settling")
-            sleepInterruptibly(STA_TEARDOWN_SETTLE_MILLIS)
-        }
-        val requested = CarHotspotStatus.enableIfPossible(app, preferred)
-        log("CarHotspotEnable: enableIfPossible=$requested ssid=${ssid?.takeIf { it.isNotBlank() } ?: "(rom)"}")
-        if (requested == null && realSdkInt() >= 26) {
-            return Result(false, "unsupported sdk")
-        }
-        if (waitUntilReadyMs > 0L) {
+        if (realSdkInt() >= 26) return Result(false, "unsupported sdk")
+        val wifi = app.applicationWifiManager()
+            ?: return Result(false, "wifi unavailable")
+        return switchToHotspot(
+            stationOn = runCatching { wifi.isWifiEnabled }.getOrDefault(false),
+            setStation = { wifi.setWifiEnabled(it) },
+            request = { CarHotspotStatus.enableIfPossible(app, preferred) },
+            ready = { CarHotspotStatus.isEnabled(app) == true },
+            waitUntilReadyMs = waitUntilReadyMs,
+            log = log,
+        )
+    }
+
+    internal fun switchToHotspot(
+        stationOn: Boolean,
+        setStation: (Boolean) -> Boolean,
+        request: () -> Boolean?,
+        ready: () -> Boolean,
+        waitUntilReadyMs: Long,
+        log: (String) -> Unit = {},
+        pause: (Long) -> Unit = { Thread.sleep(it) },
+    ): Result {
+        val disabled = stationOn && runCatching { setStation(false) }.getOrDefault(false)
+        var accepted = false
+        try {
+            if (disabled) pause(STA_TEARDOWN_SETTLE_MILLIS)
+            val requested = request()
+            accepted = requested == true
+            log("CarHotspotEnable: enableIfPossible=$requested")
             val deadline = System.nanoTime() + waitUntilReadyMs * 1_000_000L
-            while (System.nanoTime() < deadline) {
-                if (CarHotspotStatus.isEnabled(app) == true) {
-                    return Result(true, "ready")
+            while (!ready()) {
+                if (System.nanoTime() >= deadline) {
+                    // A zero wait at boot only asks whether the ROM accepted the request.
+                    return Result(accepted, if (accepted) "enabled" else "failed requested=$requested")
                 }
-                Thread.sleep(100L)
+                pause(100L)
+            }
+            accepted = true
+            return Result(true, "ready")
+        } finally {
+            if (disabled && !accepted && !runCatching(ready).getOrDefault(false)) {
+                // The disable request may still be pending, so explicitly queue the restore.
+                if (!runCatching { setStation(true) }.getOrDefault(false)) log("Wi-Fi restore failed")
             }
         }
-        val on = CarHotspotStatus.isEnabled(app) == true || requested == true
-        return Result(on, if (on) "enabled" else "failed requested=$requested")
     }
 
     /** Turn SoftAP off and restore station Wi‑Fi when the radio was shared. */
     fun disable(context: Context, restoreStationWifi: Boolean = true): Boolean {
         val app = context.applicationContext
-        val wifi = wifiManager(app) ?: return false
+        val wifi = app.applicationWifiManager() ?: return false
         val state = CarHotspotStatus.isEnabled(app)
         if (state == false) {
             if (restoreStationWifi) restoreWifi(wifi)
@@ -116,8 +135,4 @@ object CarHotspotEnable {
             runCatching { wifi.isWifiEnabled = true }
         }
     }
-
-    private fun wifiManager(app: Context): WifiManager? =
-        @Suppress("DEPRECATION")
-        app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 }

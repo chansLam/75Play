@@ -1773,7 +1773,7 @@ class TerminalEmulator {
                         firstArg = false;
                         buf.append("args = ");
                     }
-                    buf.append(String.format("%d; ", value));
+                    buf.append(value).append("; ");
                 }
             }
             logError(buf.toString());

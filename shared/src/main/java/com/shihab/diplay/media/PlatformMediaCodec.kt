@@ -3,7 +3,6 @@ package com.shihab.diplay.media
 import android.media.MediaCodec
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import android.view.Surface
 
 /** Optional platform codec features accessed without linking API 20+ methods or constants. */
 internal object PlatformMediaCodec {
@@ -40,15 +39,6 @@ internal object PlatformMediaCodec {
             }
         }
 
-    @JvmStatic
-    fun setOutputSurface(codec: MediaCodec, surface: Surface) {
-        codec.javaClass.getMethod("setOutputSurface", Surface::class.java).invoke(codec, surface)
-    }
-
-    @JvmStatic
-    fun supportsOutputSurface(codec: MediaCodec): Boolean = runCatching {
-        codec.javaClass.getMethod("setOutputSurface", Surface::class.java)
-    }.isSuccess
 }
 
 internal fun platformMediaCodec(method: String, types: Array<out Class<*>>, vararg args: Any?): Any? =

@@ -359,7 +359,7 @@ public class ServiceInfoImpl extends ServiceInfo implements DNSListener, DNSStat
     @Override
     public String getKey() {
         if (this._key == null) {
-            this._key = this.getQualifiedName().toLowerCase();
+            this._key = this.getQualifiedName().toLowerCase(java.util.Locale.ROOT);
         }
         return this._key;
     }

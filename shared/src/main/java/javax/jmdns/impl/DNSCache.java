@@ -133,7 +133,7 @@ public class DNSCache extends ConcurrentHashMap<String, List<DNSEntry>> {
     public Collection<? extends DNSEntry> getDNSEntryList(String name) {
         if (name == null)
             return Collections.emptyList();
-        String key = name.toLowerCase();
+        String key = name.toLowerCase(java.util.Locale.ROOT);
         try (Locked lock = _lm.lock(key)) {
             List<DNSEntry> entryList = getEntryListOrEmpty(key);
             if (entryList.isEmpty())
@@ -174,7 +174,7 @@ public class DNSCache extends ConcurrentHashMap<String, List<DNSEntry>> {
         if (name == null)
             return null;
         
-        String key = name.toLowerCase();
+        String key = name.toLowerCase(java.util.Locale.ROOT);
         try (Locked lock = _lm.lock(key)) {
             List<DNSEntry> entryList = getEntryListOrEmpty(key);
             for (DNSEntry testDNSEntry : entryList) {
@@ -197,7 +197,7 @@ public class DNSCache extends ConcurrentHashMap<String, List<DNSEntry>> {
         if (name == null)
             return Collections.emptyList();
         
-        String key = name.toLowerCase();
+        String key = name.toLowerCase(java.util.Locale.ROOT);
         ArrayList<DNSEntry> result;
         try (Locked lock = _lm.lock(key)) {
             List<DNSEntry> entryList = getEntryListOrEmpty(key);

@@ -13,6 +13,12 @@ android {
         multiDexEnabled = true
     }
 
+    // This build targets the original KitKat head unit and is distributed outside Google Play.
+    lint {
+        targetSdk = 19
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11

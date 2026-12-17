@@ -140,8 +140,10 @@ internal object DiagnosticExportStore {
     private fun saveSelectedDirectory(directory: File, fileName: String, report: String): SavedReport {
         val root = directory.canonicalFile
         if (!root.isDirectory || !root.canWrite()) throw IOException("Report destination is unavailable")
-        val file = File(root, fileName).canonicalFile
-        if (file.parentFile != root || file.exists()) throw IOException("Report destination is unavailable")
+        val file = File(root, fileName)
+        if (file.parentFile != root || file.canonicalFile != file || !file.createNewFile()) {
+            throw IOException("Report destination is unavailable")
+        }
         try {
             file.writeText(report, Charsets.UTF_8)
             return SavedReport(Uri.fromFile(file), savedPath = file.absolutePath, storedFile = file)

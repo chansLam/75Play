@@ -28,14 +28,14 @@ class CarAppLauncherActivity : Activity() {
         window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         title = getString(R.string.app_launcher_title)
         showApps(CarAppCatalog.peek().orEmpty())
-        // Refresh off the UI thread so cold start does not ANR on KitKat package scans.
-        Thread({
-            val apps = runCatching { CarAppCatalog.enumerate(applicationContext, forceRefresh = true) }
-                .getOrElse { emptyList() }
-            runOnUiThread {
-                if (!isFinishing) showApps(apps)
-            }
-        }, "car-app-catalog").apply { isDaemon = true }.start()
+        // onResume performs the initial scan as well as subsequent refreshes.
+    }
+
+    private var generation = 0
+
+    override fun onPause() {
+        generation++
+        super.onPause()
     }
 
     private fun showApps(apps: List<CarAppCatalog.App>) {
@@ -52,8 +52,7 @@ class CarAppLauncherActivity : Activity() {
 
     private fun launchApp(app: CarAppCatalog.App) {
         try {
-            app.launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            startActivity(app.launch)
+            startActivity(app.launchIntent())
         } catch (e: Exception) {
             AppLog.w(TAG, "Could not launch ${app.label}", e)
         }
@@ -64,11 +63,12 @@ class CarAppLauncherActivity : Activity() {
         ImmersiveBars.applyToWindow(window, force = true)
         ImmersiveBars.installAutoHide(this)
         // Refresh so the list stays current after an uninstall (or an app being installed).
+        val request = ++generation
         Thread({
             val apps = runCatching { CarAppCatalog.enumerate(applicationContext, forceRefresh = true) }
                 .getOrElse { emptyList() }
             runOnUiThread {
-                if (!isFinishing) showApps(apps)
+                if (request == generation && !isFinishing && !isDestroyed) showApps(apps)
             }
         }, "car-app-catalog-refresh").apply { isDaemon = true }.start()
     }

@@ -20,6 +20,9 @@ class DiagnosticDownloadServerTest {
             downloads.incrementAndGet()
         })
         try {
+            val token = server.url.substringAfterLast('/')
+            assertTrue(token.matches(Regex("[0-9a-f]{32}")))
+            QrCode.encode("http://192.168.100.100:65535/d/$token".toByteArray())
             val missing = http(server.url + "nope")
             assertEquals(404, missing.first)
             assertEquals(0, downloads.get())

@@ -26,6 +26,14 @@ class ByteQueue {
         mBuffer = new byte[size];
     }
 
+    private boolean closed;
+
+    /** Wake both sides even if the peer went away with a full or empty buffer. */
+    public synchronized void close() {
+        closed = true;
+        notifyAll();
+    }
+
     public int getBytesAvailable() {
         synchronized(this) {
             return mStoredBytes;
@@ -47,9 +55,10 @@ class ByteQueue {
             return 0;
         }
         synchronized(this) {
-            while (mStoredBytes == 0) {
+            while (!closed && mStoredBytes == 0) {
                 wait();
             }
+            if (closed) return -1;
             int totalRead = 0;
             int bufferLength = mBuffer.length;
             boolean wasFull = bufferLength == mStoredBytes;
@@ -95,10 +104,11 @@ class ByteQueue {
         }
         synchronized(this) {
             int bufferLength = mBuffer.length;
-            boolean wasEmpty = mStoredBytes == 0;
-            while(bufferLength == mStoredBytes) {
+            while (!closed && bufferLength == mStoredBytes) {
                 wait();
             }
+            if (closed) return -1;
+            boolean wasEmpty = mStoredBytes == 0;
             int tail = mHead + mStoredBytes;
             int oneRun;
             if (tail >= bufferLength) {

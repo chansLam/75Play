@@ -50,8 +50,7 @@ internal class VideoDecoder(
     private val lifecycleLock = Any()
     @Volatile private var running = true
     @Volatile private var decoder: MediaCodec? = null
-    private var outputSurface: Surface? = surface
-    private var parking: ParkingOutput? = null
+    @Volatile private var outputSurface: Surface? = surface
     private var lastConfig: VideoJob.Config? = null
     private var renderedFrameLogged = false
     private var submittedFrameLogged = false
@@ -77,7 +76,7 @@ internal class VideoDecoder(
      * SETUP can play, and let a reused mid-GOP ask once this window passes.
      */
     @Volatile private var holdInitialKeyFrameUntilNs = 0L
-    private var consecutiveInputWithoutOutput = 0
+    private val pendingOutput = PendingVideoOutput(STILL_GAP_NS, MIN_OUTPUT_STALL_NS)
     private val stallRebuildTracker = DecoderStallRebuildTracker()
     private var lastOutputRenderedNs = 0L
     private var loggedNoSurfaceConfigure = false
@@ -88,7 +87,7 @@ internal class VideoDecoder(
     private var surfaceReattachNeedsKeyFrame = false
     /** Frames that arrived before the host had a surface. Worker thread only. */
     private val openingHold = OpeningPictureHold()
-    /** Latest complete GOP retained for fast local paint after a host SurfaceView is recreated. */
+    /** Latest keyframe retained for fast local paint after a host SurfaceView is recreated. */
     private val surfaceReplay = SurfacePictureReplay()
     private var replayingHold = false
     // The main screen keeps the historical log format; other screens are labelled.
@@ -129,7 +128,7 @@ internal class VideoDecoder(
         queue.offer(VideoJob.SurfaceChanged(surface))
     }
 
-    /** Asks the worker to stop rendering to [surface], parking the codec when [park]. */
+    /** Asks the worker to stop rendering to [surface], releasing the codec even when [park] is requested. */
     fun requestDetach(surface: Surface, park: Boolean): SurfaceDetachRequest {
         check(Thread.currentThread() !== thread) { "detach from the decoder worker" }
         return SurfaceDetachRequest(surface, park).also { queue.offer(VideoJob.DetachSurface(it)) }
@@ -210,17 +209,8 @@ internal class VideoDecoder(
                         }
                         is VideoJob.SurfaceChanged -> changeSurface(job.surface)
                         is VideoJob.DetachSurface -> detach(job.request)
-                        // Once per new surface, so it skips the rate limit an earlier request may still hold.
-                        // Ask even before the codec exists: the keyframe can be the first thing it decodes.
-                        is VideoJob.RefreshPicture -> {
-                            // Surface attach asks immediately, then changeSurface holds the first
-                            // second so that request does not reset an opening IDR.
-                            if (holdInitialKeyFrameUntilNs == 0L || System.nanoTime() >= holdInitialKeyFrameUntilNs) {
-                                holdInitialKeyFrameUntilNs = 0L
-                                lastKeyFrameRequestNs = System.nanoTime()
-                                requestKeyFrame()
-                            }
-                        }
+                        // A cached preview may already have triggered this surface's request.
+                        is VideoJob.RefreshPicture -> requestKeyFrameIfDue()
                         is VideoJob.Resync -> recoverBacklog("video queue overflow")
                         null -> Unit
                     }
@@ -243,40 +233,35 @@ internal class VideoDecoder(
             // Worker shut down.
             AppLog.w(TAG, "video decoder worker interrupted", t)
         } finally {
-            releaseDecoder()
-            surfaceReplay.clear()
-            // A silent worker exit leaves the host cover up with no further stats; say it once.
-            if (running) report("decoder worker exited unexpectedly")
-            else report("decoder worker exited")
-            // The codec is gone, so nothing renders to any surface or to the parking consumer any more.
-            parking?.close()
-            parking = null
-            queue.drain().forEach { job ->
-                when (job) {
-                    is VideoJob.DetachSurface -> job.request.complete(DetachOutcome.RELEASED)
-                    is VideoJob.Frame -> {
-                        VideoFrameBuffers.give(job.nalus)
-                        job.recycle()
-                    }
-                    else -> Unit
-                }
+            val unexpected = synchronized(lifecycleLock) { running.also { running = false } }
+            try {
+                releaseDecoder()
+                outputSurface = null
+                lastConfig = null
+                openingHold.clear()
+                surfaceReplay.clear()
+            } finally {
+                queue.finish()
+                runCatching { onExit(this) }
             }
-            runCatching { onExit(this) }
+            runCatching { report(if (unexpected) "decoder worker exited unexpectedly" else "decoder worker exited") }
         }
     }
 
     private fun configureDecoder(config: VideoJob.Config) {
         val previous = lastConfig
-        if (
-            decoder != null &&
-            previous?.codec == config.codec &&
-            previous.codecData.contentEquals(config.codecData)
-        ) {
+        val sameConfig = previous?.codec == config.codec && previous.codecData.contentEquals(config.codecData)
+        if (decoder != null && sameConfig) {
             if (!duplicateConfigLogged) {
                 duplicateConfigLogged = true
                 AppLog.i(TAG, "video decoder config unchanged; keeping existing decoder")
             }
             return
+        }
+        // Reattaching the same stream can reuse its pictures, a codec change cannot.
+        if (previous != null && !sameConfig) {
+            openingHold.clear()
+            surfaceReplay.clear()
         }
         lastConfig = config
         duplicateConfigLogged = false
@@ -429,50 +414,11 @@ internal class VideoDecoder(
     private fun detach(request: SurfaceDetachRequest) {
         var outcome = DetachOutcome.RELEASED
         try {
-            outcome = detachAction(outputSurface, request.surface, request.park, decoder != null)
-            when (outcome) {
-                DetachOutcome.NOT_RENDERING -> Unit
-                DetachOutcome.PARKED -> {
-                    // KitKat ImageReader rejects the codec color format (getNumPlanesFromFormat).
-                    // Building a parking surface there throws and leaves the picture black on return.
-                    // Release the decoder; the rebuilt SurfaceView asks for a keyframe.
-                    val codec = checkNotNull(decoder)
-                    val canMoveSurface = runCatching {
-                        platformMediaCodec(
-                            "supportsOutputSurface",
-                            arrayOf(MediaCodec::class.java),
-                            codec,
-                        ) as Boolean
-                    }.getOrDefault(false)
-                    if (!canMoveSurface) {
-                        outcome = DetachOutcome.RELEASED
-                        outputSurface = null
-                        releaseDecoder()
-                        AppLog.i(TAG, "video decoder released on surface detach")
-                    } else {
-                        val consumer = parking ?: ParkingOutput(width, height).also { parking = it }
-                        try {
-                            platformMediaCodec(
-                                "setOutputSurface",
-                                arrayOf(MediaCodec::class.java, Surface::class.java),
-                                codec,
-                                consumer.surface,
-                            )
-                            outputSurface = consumer.surface
-                            AppLog.i(TAG, "video decoder parked off screen")
-                        } catch (error: Exception) {
-                            AppLog.w(TAG, "video decoder could not park; releasing it", error)
-                            outcome = DetachOutcome.RELEASED
-                            outputSurface = null
-                            releaseDecoder()
-                        }
-                    }
-                }
-                DetachOutcome.RELEASED -> {
-                    outputSurface = null
-                    releaseDecoder()
-                    AppLog.i(TAG, "video decoder detached from surface")
-                }
+            // API 19 binds a codec to its original Surface for its entire lifetime.
+            outcome = detachAction(outputSurface, request.surface, false, decoder != null)
+            if (outcome == DetachOutcome.RELEASED) {
+                outputSurface = null
+                releaseDecoder()
             }
         } catch (error: Exception) {
             outcome = DetachOutcome.RELEASED
@@ -480,7 +426,7 @@ internal class VideoDecoder(
             releaseDecoder()
             throw error
         } finally {
-            if (outcome == DetachOutcome.PARKED || outcome == DetachOutcome.RELEASED) {
+            if (outcome == DetachOutcome.RELEASED) {
                 surfaceReattachNeedsKeyFrame = true
             }
             request.complete(outcome)
@@ -501,7 +447,7 @@ internal class VideoDecoder(
             loggedNoSurfaceFrames = false
         }
         stallRebuildTracker.reset()
-        consecutiveInputWithoutOutput = 0
+        pendingOutput.clear()
         // A picture that was already missed must ask now. Waiting out the grace assumes the
         // opening IDR is still on the wire; after it was held or lost, that wait is a black screen.
         val askNow = surface != null && needsImmediateKeyFrameOnAttach(
@@ -512,6 +458,8 @@ internal class VideoDecoder(
         if (surface != null && !askNow) {
             holdInitialKeyFrameUntilNs = System.nanoTime() + INITIAL_PICTURE_GRACE_NS
         } else if (askNow) {
+            // Bypass the previous surface's rate limit once, including for a quick reattach.
+            lastKeyFrameRequestNs = 0L
             holdInitialKeyFrameUntilNs = 0L
         }
         if (surface == null) {
@@ -520,28 +468,8 @@ internal class VideoDecoder(
             return
         }
         // configureDecoder replays the opening hold internally. Prefer frames that arrived while
-        // no surface existed; otherwise paint the persistent pre-detach GOP.
+        // no surface existed; otherwise paint the persistent pre-detach keyframe.
         val openingChainPending = openingHold.hasCompleteChain()
-        val codec = decoder
-        if (codec != null) {
-            try {
-                platformMediaCodec(
-                    "setOutputSurface",
-                    arrayOf(MediaCodec::class.java, Surface::class.java),
-                    codec,
-                    surface,
-                )
-                // A new surface is a new picture. Report the next shown frame again so the host
-                // can uncover; setOutputSurface itself does not reset the codec.
-                renderedFrameLogged = false
-                AppLog.i(TAG, "video decoder output surface updated")
-                replayOpeningHold()
-                if (!openingChainPending) replaySurfacePicture()
-                return
-            } catch (error: Exception) {
-                AppLog.w(TAG, "video decoder output surface update failed; reconfiguring", error)
-            }
-        }
         releaseDecoder()
         val pending = lastConfig
         if (pending != null) {
@@ -575,7 +503,7 @@ internal class VideoDecoder(
 
     private fun holdWithoutSurface(job: VideoJob.Frame) {
         val count = job.length.coerceIn(0, job.nalus.size)
-        openingHold.accept(isRandomAccess(job), job.nalus.copyOf(count), localTimeOf(job))
+        openingHold.accept(isRandomAccess(job), job.nalus, localTimeOf(job), count)
         if (!loggedNoSurfaceFrames) {
             loggedNoSurfaceFrames = true
             report("frames held: waiting for the video surface")
@@ -593,7 +521,7 @@ internal class VideoDecoder(
         try {
             for (frame in replay.frames) {
                 feed(frame.bytes, frame.bytes.size, frame.presentNs)
-                // Also retain the opening chain for a second quick leave/re-enter before the
+                // Also retain the opening keyframe for a second quick leave/re-enter before the
                 // iPhone sends another live frame.
                 lastConfig?.let { config ->
                     surfaceReplay.accept(
@@ -619,7 +547,7 @@ internal class VideoDecoder(
         }
     }
 
-    /** Paint the last complete GOP immediately; the live keyframe request remains the update path. */
+    /** Paint the last keyframe immediately; the live keyframe request remains the update path. */
     private fun replaySurfacePicture() {
         if (replayingHold || outputSurface == null || lastConfig == null) return
         val replay = surfaceReplay.snapshot()
@@ -631,31 +559,9 @@ internal class VideoDecoder(
             // them as late on a paced SurfaceView.
             for (frame in replay) feed(frame.bytes, frame.length, presentNs = 0L)
         } finally {
+            // A cached IDR paints a preview but cannot anchor live frames after a gap.
+            referenceChain.reset()
             replayingHold = false
-        }
-    }
-
-    /**
-     * Keep decoding while the host view does not exist only when the runtime exposes the optional
-     * surface-switch method. KitKat returns false and waits for the view's own surface.
-     */
-    private fun ensureParkingSurface(): Boolean {
-        val codec = decoder ?: return false
-        val canMoveSurface = runCatching {
-            platformMediaCodec(
-                "supportsOutputSurface",
-                arrayOf(MediaCodec::class.java),
-                codec,
-            ) as Boolean
-        }.getOrDefault(false)
-        if (!canMoveSurface) return false
-        return try {
-            val consumer = parking ?: ParkingOutput(width, height).also { parking = it }
-            outputSurface = consumer.surface
-            true
-        } catch (error: Exception) {
-            AppLog.w(TAG, "video decoder could not start on a parking surface", error)
-            false
         }
     }
 
@@ -735,7 +641,7 @@ internal class VideoDecoder(
             }
             queuedSlot = (queuedSlot + 1) % queuedPresentationUs.size
             referenceChain.onQueued()
-            consecutiveInputWithoutOutput++
+            pendingOutput.queued(queuedNow)
         } else {
             codec.queueInputBuffer(index, 0, 0, 0, 0)
             recover("video frame exceeded codec input capacity")
@@ -748,16 +654,14 @@ internal class VideoDecoder(
         // One outstanding frame is normal when the decoder is waiting for the next input or the
         // display is quiet. Treating it as a stall requests a keyframe every few seconds, and
         // those unnecessary keyframes are visible as a brief flash/corrupt frame on some units.
-        if (consecutiveInputWithoutOutput < 2 || outputSurface == null || lastConfig == null) return
+        if (outputSurface == null || lastConfig == null) return
         val now = System.nanoTime()
         if (surfaceAttachedAtNs == 0L || now - surfaceAttachedAtNs < SURFACE_WARMUP_NS) return
-        if (lastQueuedNanos != 0L && now - lastQueuedNanos > STILL_GAP_NS) return
-        val sinceOutput = if (lastOutputRenderedNs == 0L) Long.MAX_VALUE else now - lastOutputRenderedNs
-        if (sinceOutput < MIN_OUTPUT_STALL_NS) return
+        if (!pendingOutput.stalled(now)) return
         val forceRebuild = stallRebuildTracker.onStall()
-        val reason = "video decoder output stalled: $consecutiveInputWithoutOutput frames queued without output" +
+        val reason = "video decoder output stalled: ${pendingOutput.frames} frames queued without output" +
             if (forceRebuild) " (repeated stalls; forcing decoder rebuild)" else ""
-        consecutiveInputWithoutOutput = 0
+        pendingOutput.clear()
         if (forceRebuild) recover(reason) else recoverBacklog(reason)
     }
 
@@ -869,7 +773,7 @@ internal class VideoDecoder(
         val render = outputSurface != null
         // Parked output goes to the offscreen consumer: it keeps the codec's state, but it is
         // not shown, so it is neither paced nor counted.
-        val shown = render && outputSurface !== parking?.surface
+        val shown = render
         val now = dequeuedNs
         val slot = queuedSlotOf(presentationUs)
         val queued = if (slot >= 0) queuedAtNanos[slot] else 0L
@@ -918,7 +822,7 @@ internal class VideoDecoder(
             collapseBursts = collapseScanoutBursts,
         )
         codec.releaseOutputBuffer(index, if (shown) show else render)
-        consecutiveInputWithoutOutput = 0
+        pendingOutput.clear()
         stallRebuildTracker.onOutput()
         if (shown) lastOutputRenderedNs = now
         if (show) stats.onRendered()
@@ -960,6 +864,7 @@ internal class VideoDecoder(
 
     @Synchronized
     private fun releaseDecoder() {
+        pendingOutput.clear()
         val codec = decoder
         decoder = null
         scanout.reset()

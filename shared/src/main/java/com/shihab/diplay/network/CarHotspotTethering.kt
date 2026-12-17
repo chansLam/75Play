@@ -5,7 +5,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.os.ResultReceiver
-import android.provider.Settings
+import android.content.pm.PackageManager
 import com.shihab.diplay.adb.AdbKeys
 import com.shihab.diplay.adb.LocalAdb
 import com.shihab.diplay.compat.realSdkInt
@@ -27,7 +27,7 @@ object CarHotspotTethering {
         CANCELLED("Hotspot startup was cancelled"),
     }
 
-    fun permitted(context: Context): Boolean = realSdkInt() < 23 || Settings.System.canWrite(context)
+    fun permitted(context: Context): Boolean = context.checkCallingOrSelfPermission(android.Manifest.permission.WRITE_SETTINGS) == PackageManager.PERMISSION_GRANTED
 
     /** Blocking; serialize startup and connection requests, checking cancellation after acquiring the lock. */
     @android.annotation.SuppressLint("SoonBlockedPrivateApi") // API 37+ uses the bounded ADB fallback instead.

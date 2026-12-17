@@ -11,6 +11,7 @@ package com.shihab.diplay.media
  */
 internal class OpeningPictureHold(
     private val maxFrames: Int = 24,
+    private val maxBytes: Int = 3 * 1024 * 1024,
 ) {
     class HeldFrame(val bytes: ByteArray, val presentNs: Long)
     class Replay(val frames: List<HeldFrame>, val askKeyframe: Boolean)
@@ -19,28 +20,29 @@ internal class OpeningPictureHold(
     private var sawFrame = false
     private var chainBroken = false
 
-    fun accept(isKeyframe: Boolean, copy: ByteArray, presentNs: Long) {
+    private var heldBytes = 0
+
+    fun accept(isKeyframe: Boolean, source: ByteArray, presentNs: Long, length: Int = source.size) {
+        val count = length.coerceIn(0, source.size)
+        if (isKeyframe) clear()
         sawFrame = true
-        if (isKeyframe) {
-            frames.clear()
-            chainBroken = false
-            frames.add(HeldFrame(copy, presentNs))
-            return
-        }
-        if (frames.isEmpty() || chainBroken) {
+        if ((!isKeyframe && frames.isEmpty()) || chainBroken) {
             chainBroken = true
             return
         }
-        if (frames.size >= maxFrames) {
+        if (count == 0 || frames.size >= maxFrames || count > maxBytes - heldBytes) {
             chainBroken = true
             if (frames.size > 1) {
                 val key = frames[0]
                 frames.clear()
                 frames.add(key)
+                heldBytes = key.bytes.size
             }
             return
         }
-        frames.add(HeldFrame(copy, presentNs))
+        // The decoder returns the source to its pool immediately after this call.
+        frames.add(HeldFrame(source.copyOf(count), presentNs))
+        heldBytes += count
     }
 
     /** True when the opening picture was missed and cannot be replayed as a whole chain. */
@@ -50,10 +52,15 @@ internal class OpeningPictureHold(
 
     fun snapshot(): Replay {
         val replay = Replay(ArrayList(frames), needsKeyframeNow())
+        clear()
+        return replay
+    }
+
+    fun clear() {
         frames.clear()
+        heldBytes = 0
         sawFrame = false
         chainBroken = false
-        return replay
     }
 
     /** A complete held chain, including a lone IDR after overflow, can paint a returning surface. */
@@ -62,12 +69,12 @@ internal class OpeningPictureHold(
 
 /**
  * Persistent compressed replay for a SurfaceView that is destroyed while returning to the shell.
- * The latest GOP is retained across detach/attach, so KitKat can paint locally instead of waiting a
- * network round trip for iOS to produce another IDR. Live frames replace it normally; replay itself
- * does not write back into this buffer.
+ * By default only the latest IDR is retained (maxFrames = 1): replaying it paints immediately on a
+ * recreated KitKat surface without keeping 24 large buffers out of [VideoFrameBuffers] on every GOP,
+ * and the decoder always resets its reference chain afterwards so live P-frames wait for a fresh IDR.
  */
 internal class SurfacePictureReplay(
-    private val maxFrames: Int = 24,
+    private val maxFrames: Int = 1,
     private val maxBytes: Int = 3 * 1024 * 1024,
 ) {
     class Frame(val bytes: ByteArray, val length: Int)
@@ -77,6 +84,7 @@ internal class SurfacePictureReplay(
     private var chainBroken = false
 
     fun accept(isKeyframe: Boolean, source: ByteArray, length: Int) {
+        if (!isKeyframe && maxFrames == 1) return
         val count = length.coerceIn(0, source.size)
         if (isKeyframe) {
             clear()

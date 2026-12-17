@@ -81,6 +81,7 @@ class GenericTermSession extends TermSession {
 
     @Override
     public void initializeEmulator(int columns, int rows) {
+        if (isFinished() || isRunning()) return;
         if (VTTEST_MODE) {
             columns = 80;
             rows = 24;

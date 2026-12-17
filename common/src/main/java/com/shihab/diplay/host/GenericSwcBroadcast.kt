@@ -25,7 +25,7 @@ object GenericSwcBroadcast {
     internal fun isHolding(): Boolean = receiver != null
 
     fun start(activity: Activity, controller: () -> CarPlayController?) {
-        HeadUnitVolume.attachDebug(activity.applicationContext)
+        HeadUnitVolume.attach(activity)
         if (receiver != null) {
             runCatching {
                 Settings.System.putInt(activity.contentResolver, HeadUnitKeyEvents.KEY_TEST_SETTING, 1)

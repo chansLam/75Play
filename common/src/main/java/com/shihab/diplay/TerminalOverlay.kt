@@ -5,8 +5,6 @@ import com.shihab.diplay.ui.GlassColors
 
 import android.app.Activity
 import android.graphics.Color
-import android.os.Handler
-import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -33,18 +31,24 @@ import com.shihab.diplay.util.AppLog
  * glass UI (translucent fill + stroke + rounded corners, GlassColors theme-aware). The jackpal
  * EmulatorView is the only non-theme surface (terminal is inherently black).
  */
-object TerminalOverlay {
+internal class TerminalOverlay(private val activity: Activity) {
 
     private var overlay: View? = null
     private var session: ShellTermSession? = null
-    private var emulator: EmulatorView? = null
     private var command: EditText? = null
-    private var handler: Handler? = null
 
     /** Show the terminal as an overlay on `activity`; tapping the dark backdrop closes it. */
-    fun show(activity: Activity) {
-        if (overlay != null) return
-        handler = Handler(Looper.getMainLooper())
+    fun show() {
+        if (overlay != null || activity.isFinishing || activity.isDestroyed) return
+        try {
+            buildOverlay()
+        } catch (error: Exception) {
+            dismiss()
+            AppLog.e("DevTerm", "terminal overlay failed", error)
+        }
+    }
+
+    private fun buildOverlay() {
         val ctx = activity
         GlassColors.syncWithNightMode(ctx)
         val density = ctx.resources.displayMetrics.density
@@ -66,7 +70,7 @@ object TerminalOverlay {
             isFocusable = true
             setOnTouchListener { _, event ->
                 // Tap outside the card closes the terminal; inside is handled by the card.
-                if (event.actionMasked == MotionEvent.ACTION_UP) dismiss(activity)
+                if (event.actionMasked == MotionEvent.ACTION_UP) dismiss()
                 true
             }
         }
@@ -96,7 +100,7 @@ object TerminalOverlay {
             setTextColor(GlassColors.BTN_SECONDARY_TEXT)
             textSize = 14f
             setAllCaps(false)
-            setOnClickListener { dismiss(activity) }
+            setOnClickListener { dismiss() }
         }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         card.addView(titleRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -112,16 +116,17 @@ object TerminalOverlay {
         try {
             val settings = TermSettings(ctx.resources, ctx.getSharedPreferences("diplay_term", android.content.Context.MODE_PRIVATE))
             val s = ShellTermSession(settings, null)
+            session = s
             s.initializeEmulator(80, 24)
-            emulator = EmulatorView(ctx, s, metrics).apply {
+            val emulator = EmulatorView(ctx, s, metrics).apply {
                 setDensity(metrics)
                 setTextSize(18)
                 setBackgroundColor(Color.BLACK)
             }
-            session = s
             termContainer.addView(emulator, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         } catch (e: Exception) {
+            finishSession()
             AppLog.e("DevTerm", "shell start failed", e)
             val where = e.stackTrace.firstOrNull()
                 ?.let { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
@@ -171,23 +176,27 @@ object TerminalOverlay {
         root.addView(card, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         // 加到当前窗口，盖在 Fragment 之上（最后 add，z 最高）。
-        activity.addContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         overlay = root
+        activity.addContentView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         ImmersiveBars.applyToWindow(activity.window, force = true)
         ImmersiveBars.keepHiddenWhile(activity) { overlay != null }
     }
 
     /** Remove the overlay and tear down the PTY session. */
-    fun dismiss(activity: Activity) {
-        overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }
+    fun dismiss() {
+        val root = overlay
         overlay = null
-        session?.finish()
-        session = null
-        emulator = null
         command = null
-        handler?.removeCallbacksAndMessages(null)
-        handler = null
-        ImmersiveBars.applyToWindow(activity.window, force = true)
+        finishSession()
+        if (root == null) return
+        (root.parent as? ViewGroup)?.removeView(root)
+        if (!activity.isDestroyed && !activity.isFinishing) ImmersiveBars.applyToWindow(activity.window, force = true)
+    }
+
+    private fun finishSession() {
+        val current = session ?: return
+        session = null
+        runCatching { current.finish() }.onFailure { AppLog.e("DevTerm", "session cleanup failed", it) }
     }
 
     private fun exec() {

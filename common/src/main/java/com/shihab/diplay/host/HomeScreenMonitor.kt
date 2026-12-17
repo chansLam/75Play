@@ -92,7 +92,7 @@ internal class HomeScreenMonitor(context: Context, private val onChange: (Boolea
             runCatching {
                 val pm = context.packageManager
                 val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                val list = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+                val list = pm.queryIntentActivities(intent, 0)
                 for (info in list) {
                     val pkg = info.activityInfo?.packageName
                     if (!pkg.isNullOrEmpty() && pkg != "android" && pkg != context.packageName) {

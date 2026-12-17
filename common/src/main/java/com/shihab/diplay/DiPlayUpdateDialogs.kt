@@ -395,8 +395,13 @@ internal object DiPlayUpdateDialogs {
     private const val ICON_READY = 2
     private const val ICON_INFO = 3
 
+    private val packageTop = floatArrayOf(-24f, -18f, 0f, -31f, 24f, -18f, 0f, -5f)
+    private val packageLeft = floatArrayOf(-25f, -12f, -3f, 0f, -3f, 28f, -25f, 16f)
+    private val packageRight = floatArrayOf(3f, 0f, 25f, -12f, 25f, 16f, 3f, 28f)
     /** Canvas-only vector graphics so no modern vector framework is needed on API 19. */
     internal class IconView(activity: Activity, private val symbol: Int) : View(activity) {
+        private val bounds = RectF()
+        private val path = Path()
         var step: Int = 0
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeCap = Paint.Cap.ROUND }
         override fun onDraw(canvas: Canvas) {
@@ -412,7 +417,7 @@ internal object DiPlayUpdateDialogs {
                     cx + x2 * u, cy + y2 * u, paint)
             }
             fun shape(points: FloatArray, color: Int) {
-                val path = Path()
+                path.rewind()
                 path.moveTo(cx + points[0] * u, cy + points[1] * u)
                 var i = 2
                 while (i < points.size) {
@@ -426,11 +431,11 @@ internal object DiPlayUpdateDialogs {
             }
             when (symbol) {
                 ICON_PACKAGE -> {
-                    shape(floatArrayOf(-24f, -18f, 0f, -31f, 24f, -18f, 0f, -5f),
+                    shape(packageTop,
                         Color.rgb(45, 219, 255))
-                    shape(floatArrayOf(-25f, -12f, -3f, 0f, -3f, 28f, -25f, 16f),
+                    shape(packageLeft,
                         Color.rgb(6, 163, 229))
-                    shape(floatArrayOf(3f, 0f, 25f, -12f, 25f, 16f, 3f, 28f),
+                    shape(packageRight,
                         Color.rgb(33, 200, 249))
                     paint.style = Paint.Style.FILL
                     paint.color = GlassColors.UPDATE_CYAN
@@ -445,8 +450,8 @@ internal object DiPlayUpdateDialogs {
                     paint.color = Color.rgb(7, 72, 116)
                     canvas.drawCircle(cx, cy, 41f * u, paint)
                     paint.color = GlassColors.UPDATE_CYAN
-                    canvas.drawArc(RectF(cx - 41f * u, cy - 41f * u,
-                            cx + 41f * u, cy + 41f * u),
+                    bounds.set(cx - 41f * u, cy - 41f * u, cx + 41f * u, cy + 41f * u)
+                    canvas.drawArc(bounds,
                         -90f, if (symbol == ICON_READY) 360f else 250f, false, paint)
                     if (symbol == ICON_READY || step == 2) {
                         line(-18f, 0f, -5f, 13f, GlassColors.UPDATE_CYAN, 5f)
@@ -467,8 +472,8 @@ internal object DiPlayUpdateDialogs {
                     canvas.drawCircle(cx, cy, 30f * u, paint)
                     paint.style = Paint.Style.FILL
                     canvas.drawCircle(cx, cy - 14f * u, 4f * u, paint)
-                    canvas.drawRoundRect(RectF(cx - 3f * u, cy - 5f * u,
-                            cx + 3f * u, cy + 20f * u), 3f * u, 3f * u, paint)
+                    bounds.set(cx - 3f * u, cy - 5f * u, cx + 3f * u, cy + 20f * u)
+                    canvas.drawRoundRect(bounds, 3f * u, 3f * u, paint)
                 }
             }
         }

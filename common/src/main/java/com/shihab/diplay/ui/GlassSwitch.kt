@@ -20,6 +20,7 @@ class GlassSwitch @JvmOverloads constructor(
     compact: Boolean = false,
 ) : View(context) {
 
+    private val rect = RectF()
     private val track = Paint(Paint.ANTI_ALIAS_FLAG)
     private val knob = Paint(Paint.ANTI_ALIAS_FLAG)
     // switchW/H/Knob 为 dp；短屏走车机放大尺寸。
@@ -74,7 +75,7 @@ class GlassSwitch @JvmOverloads constructor(
         val top = (touchH - trackH) / 2f
         val bottom = top + trackH
         val r = trackH / 2f
-        val rect = RectF(0f, top, w.toFloat(), bottom)
+        rect.set(0f, top, w.toFloat(), bottom)
         track.style = Paint.Style.FILL
         track.shader = null
         track.color = blend(GlassColors.CARD, GlassColors.ACCENT, progress)

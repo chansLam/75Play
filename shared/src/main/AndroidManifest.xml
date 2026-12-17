@@ -27,18 +27,8 @@
     <uses-feature
         android:name="android.hardware.faketouch"
         android:required="false" />
-    <queries>
-        <!-- Legacy OEM package query name; not a BYD HUD product feature. -->
-        <package android:name="com.byd.carsettings" />
-        <intent>
-            <action android:name="android.settings.WIFI_SETTINGS" />
-        </intent>
-        <intent>
-            <action android:name="com.android.settings.WIFI_TETHER_SETTINGS" />
-        </intent>
-    </queries>
 
-    <application android:usesCleartextTraffic="true">
+    <application>
         <!-- Plain host service for the wireless AirPlay listener. This head unit has no
              /dev/tun and no VPN consent dialog, so the service never establishes a VPN/tun
              interface; it binds directly on the SoftAP address. -->

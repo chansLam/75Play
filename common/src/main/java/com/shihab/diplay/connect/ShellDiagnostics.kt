@@ -93,7 +93,7 @@ class ShellDiagnostics(
             val result = runCatching {
                 ActiveSessionLog.flush()
                 val report = buildString {
-                    appendLine("DiPlay ${versionLabel()} · private beta diagnostic report")
+                    appendLine("DiPlay ${versionLabel()} · diagnostic report")
                     appendLine("Android ${Build.VERSION.RELEASE} / API ${Build.VERSION.SDK_INT}")
                     appendLine("Head unit: ${Build.MANUFACTURER} ${Build.MODEL}")
                     appendLine("--- Last crash ---")
@@ -101,7 +101,7 @@ class ShellDiagnostics(
                     appendLine("--- Legacy USB / wireless / TLS provider diagnostics ---")
                     append(LegacyConnectionProbe.report(appContext))
                     appendLine("Connection: ${if (AirPlayPersistence.loadWirelessEnabled(appContext)) "wireless" else "USB"}")
-                    appendLine("Authentication: local experimental beta identity; no remote fallback")
+                    appendLine("Authentication: local identity only")
                     appendLine("CarPlay setup: ${if (setupError() == null) "ready" else "authentication unavailable"}")
                     appendLine("Video: H.264; ${AirPlayPersistence.loadFps(appContext)} fps")
                     appendLine("CarPlay size: ${com.shihab.diplay.airplay.CarPlaySize.fromWidthMillimeters(AirPlayPersistence.loadWidthPhysicalMm(appContext)).label}")
@@ -146,18 +146,12 @@ class ShellDiagnostics(
                         uri == null -> "Downloads/DiPlay/$fileName"
                         else -> activity.getString(R.string.your_report_was_saved_to_the_selected_location)
                     }
-                    val reportAccess = Any()
-                    var qrDownloaded = false
-                    var sharing = false
+                    // Only one path may claim the file. QR cleanup can retry off the UI thread.
+                    val fileClaimed = java.util.concurrent.atomic.AtomicBoolean(false)
                     val download = runCatching {
                         DiagnosticDownloadServer.start(report.toByteArray(Charsets.UTF_8), fileName) {
-                            synchronized(reportAccess) {
-                                if (!sharing) {
-                                    qrDownloaded = savedReport.deleteAfterDownload(appContext)
-                                    if (!qrDownloaded) {
-                                        AppLog.w("DiPlay", "could not delete report after QR download")
-                                    }
-                                }
+                            if (fileClaimed.compareAndSet(false, true) && !savedReport.deleteAfterDownload(appContext)) {
+                                AppLog.w("DiPlay", "could not delete report after QR download")
                             }
                         }
                     }.getOrNull()
@@ -173,12 +167,9 @@ class ShellDiagnostics(
                         activity, activity.getString(R.string.diagnostic_report_saved), msg, listOf(
                             activity.getString(R.string.view_diagnostic_report) to { showReport(report) },
                             activity.getString(R.string.share) to {
-                                val downloaded = synchronized(reportAccess) {
-                                    sharing = true
-                                    download?.close()
-                                    qrDownloaded
-                                }
-                                if (downloaded || savedReport.uri.scheme != "content") {
+                                val canShare = fileClaimed.compareAndSet(false, true)
+                                download?.close()
+                                if (!canShare || savedReport.uri.scheme != "content") {
                                     showReport(report)
                                 } else {
                                     runCatching {

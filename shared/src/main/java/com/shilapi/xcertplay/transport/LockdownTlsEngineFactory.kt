@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.transport
 
-import android.annotation.SuppressLint
+import java.security.cert.CertificateException
+import java.security.interfaces.RSAPublicKey
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
@@ -19,8 +20,7 @@ import javax.net.ssl.X509TrustManager
 /**
  * Builds an unstarted client TLS engine for the dedicated USB Lockdown channel.
  *
- * Matching the locked transport behavior, the engine does not authenticate the peer certificate.
- * It must not be reused for internet or general-purpose TLS connections.
+ * Only the device key recorded during USB pairing is accepted.
  */
 object LockdownTlsEngineFactory {
     @Throws(GeneralSecurityException::class)
@@ -88,9 +88,10 @@ object LockdownTlsEngineFactory {
             }.onFailure {
                 conscryptNotes += "explicit loadLibrary failed: ${it.javaClass.simpleName}"
             }
+            val peerTrust = LockdownPeerTrust(pairRecord)
             val bundled = runCatching {
                 SSLContext.getInstance("TLS", Conscrypt.newProvider()).apply {
-                    init(keyManagers, arrayOf(UsbLockdownTrustManager), null)
+                    init(keyManagers, arrayOf(peerTrust), null)
                 }
             }.onFailure {
                 conscryptNotes += "init failed: ${it.javaClass.simpleName}: ${it.message?.take(120)}"
@@ -107,7 +108,7 @@ object LockdownTlsEngineFactory {
                 .mapNotNull { protocol ->
                     runCatching {
                         SSLContext.getInstance(protocol).apply {
-                            init(keyManagers, arrayOf(UsbLockdownTrustManager), null)
+                            init(keyManagers, arrayOf(peerTrust), null)
                         }
                     }.getOrNull()
                 }
@@ -143,9 +144,7 @@ object LockdownTlsEngineFactory {
                     )
                 }
                 val targetProtocols = supportedProtocols.filter { it == "TLSv1.2" || it == "TLSv1.3" }
-                if (targetProtocols.isNotEmpty()) {
-                    runCatching { enabledProtocols = targetProtocols.toTypedArray() }
-                }
+                enabledProtocols = targetProtocols.toTypedArray()
             }
         } finally {
             password.fill('\u0000')
@@ -184,18 +183,28 @@ object LockdownTlsEngineFactory {
         return -1
     }
 
-    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
-    private object UsbLockdownTrustManager : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-
-        override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) = Unit
-
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-    }
-
     private const val KEY_ALIAS = "lockdown-host"
     private const val PEER_HOST = "Device"
     private const val PEER_PORT = 0
     private val BEGIN_PRIVATE_KEY = "-----BEGIN PRIVATE KEY-----".toByteArray(StandardCharsets.US_ASCII)
     private val END_PRIVATE_KEY = "-----END PRIVATE KEY-----".toByteArray(StandardCharsets.US_ASCII)
+}
+
+/** USB pairing establishes the device RSA key independently of public web PKI. */
+internal class LockdownPeerTrust(record: LockdownPairRecord) : X509TrustManager {
+    private val expected = record.pairedDeviceKey()
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        val peer = chain?.firstOrNull()?.publicKey as? RSAPublicKey
+            ?: throw CertificateException("Missing Lockdown device key")
+        if (peer.modulus != expected.modulus || peer.publicExponent != expected.publicExponent) {
+            throw CertificateException("Lockdown device does not match the pairing record")
+        }
+    }
+
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("Lockdown trust is client-side only")
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
 }

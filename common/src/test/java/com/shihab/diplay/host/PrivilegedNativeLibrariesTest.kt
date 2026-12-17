@@ -20,6 +20,8 @@ class PrivilegedNativeLibrariesTest {
         assertNull(PrivilegedNativeLibraries.libraryFileName("lib/arm64-v8a/libusb_host_compat.so"))
         assertNull(PrivilegedNativeLibraries.libraryFileName("lib/armeabi-v7a/nested/libnope.so"))
         assertNull(PrivilegedNativeLibraries.libraryFileName("assets/readme.txt"))
+        assertNull(PrivilegedNativeLibraries.libraryFileName("lib/armeabi-v7a/..\\other.so"))
+        assertNull(PrivilegedNativeLibraries.libraryFileName("lib/armeabi-v7a/D:other.so"))
     }
 
     @Test
@@ -48,6 +50,9 @@ class PrivilegedNativeLibrariesTest {
         val modified = kept.lastModified()
         assertEquals(2, PrivilegedNativeLibraries.extractFromApk(apk, dest))
         assertEquals(modified, kept.lastModified())
+        kept.writeBytes(byteArrayOf(3, 2, 1))
+        assertEquals(2, PrivilegedNativeLibraries.extractFromApk(apk, dest))
+        assertTrue(kept.readBytes().contentEquals(byteArrayOf(1, 2, 3)))
         assertTrue(root.deleteRecursively())
     }
 }

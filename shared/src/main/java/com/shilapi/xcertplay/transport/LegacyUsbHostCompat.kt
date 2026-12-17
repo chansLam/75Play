@@ -170,8 +170,6 @@ internal object LegacyUsbHostCompat {
     }
 
     fun select(connection: SharedUsbConnection, usbInterface: UsbInterface): SelectResult {
-        if (realSdkInt() >= 21 && connection.setInterface(usbInterface)) return SelectResult(true, null)
-        if (realSdkInt() > 28) return SelectResult(false, null)
 
         val fd = runCatching { connection.fileDescriptor }.getOrDefault(-1)
         if (fd < 0) {

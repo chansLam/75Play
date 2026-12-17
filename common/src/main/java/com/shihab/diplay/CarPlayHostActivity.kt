@@ -41,8 +41,6 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.MediaCodecList
-import android.media.MediaFormat
 import android.os.Build
 import com.shihab.diplay.compat.realSdkInt
 import android.os.Bundle
@@ -102,7 +100,6 @@ import com.shihab.diplay.orchestration.WirelessHotspotMode
 import com.shihab.diplay.session.CarPlayRuntimeConfigFactory
 import com.shihab.diplay.session.CarPlayRuntimeConfigInputs
 import com.shihab.diplay.session.CarPlaySessionFactory
-import com.shihab.diplay.util.safeStackTrace
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
@@ -129,7 +126,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private val hostChrome = HostChrome(this)
     private val hostTouchGestures = HostTouchGestures(this)
     private val hostImmersion = HostImmersion(this)
-    private val hostDisplayLayout = HostDisplayLayout(this)
+    internal val hostDisplayLayout = HostDisplayLayout(this)
     internal var startupFailureGeneration = -1
     internal val startupFailurePresented = java.util.concurrent.atomic.AtomicBoolean(false)
     internal lateinit var airPlayIdentity: AirPlayIdentity
@@ -298,7 +295,7 @@ class CarPlayHostActivity : ComponentActivity() {
             override fun log(message: String) = appendLog(message)
             override fun attach(surface: Surface) = attachSurface(surface)
             override fun layout(width: Int, height: Int) = updateVideoLayout(width, height)
-            override fun schedule(width: Int, height: Int) = scheduleDisplaySize(width, height)
+            override fun schedule(width: Int, height: Int) = hostDisplayLayout.scheduleDisplaySize(width, height)
             override fun destroyed(): Boolean = isDestroyed
             override fun fallbackHolder(): SurfaceHolder? = fallbackVideoView?.holder
             override fun videoSize(): Pair<Int, Int>? {
@@ -328,7 +325,6 @@ class CarPlayHostActivity : ComponentActivity() {
     private var homeScreenVisible: Boolean? = null
     private var isActivityStarted = false
     internal var activeDisplaySize: DisplaySize? = null
-    internal var pendingDisplaySize: DisplaySize? = null
     internal var sessionDisplay: CarPlaySessionDisplay? = null
     internal var touchOutsideContent = false
     internal var displayScalePercent = 100
@@ -399,7 +395,7 @@ class CarPlayHostActivity : ComponentActivity() {
             initialNight = darkMode,
             onNightChanged = { night ->
                 darkMode = night
-                        appendLog("CarPlay switched to ${if (night) "night" else "day"} mode")
+                appendLog("CarPlay switched to ${if (night) "night" else "day"} mode")
                 logThemeState(nightModeDiagnosticSource, resources.configuration)
                 syncAirPlayDarkMode(nightModeDiagnosticSource)
             },
@@ -466,13 +462,14 @@ class CarPlayHostActivity : ComponentActivity() {
     private var clusterSurfaceWidth = 0
     private var clusterSurfaceHeight = 0
     private var clusterDisplayWatch: (() -> Unit)? = null
+    private var clusterGuidance: java.io.Closeable? = null
     private var lastClusterWindowLog: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         NavigationWidgetUpdater.attach(applicationContext)
         // Forward next-turn guidance to the instrument cluster (Tencent-navigation compatible).
-        NaviClusterBroadcast.attach(applicationContext)
+        clusterGuidance = NaviClusterBroadcast.attach(applicationContext)
         languagePreferenceAtCreate = AppLocale.preference(this)
         if (runCatching { DiPlayBootstrap.ensure(this, AirPlayPersistence.loadMfiTarget(this)) }.isFailure) {
             startActivity(Intent(this, DiPlayActivity::class.java))
@@ -489,7 +486,6 @@ class CarPlayHostActivity : ComponentActivity() {
         AppLocale.applyRootLayoutDirection(this)
         // Open the session log after first layout so KitKat storage I/O is not on the paint path.
         initializeSessionLog()
-        installCrashDiagnostics()
         logThemeState(ThemeModeDiagnostics.Source.CREATE, resources.configuration)
         applyFullscreenMode()
         onBackPressedDispatcher.addCallback(
@@ -769,11 +765,7 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayVolumeTarget.attach(this)
         // The ball stays on screen during CarPlay: tap is Back, long-press returns to the shell.
         if (AirPlayPersistence.loadFloatingBallEnabled(this)) {
-            FloatingBall.show(
-                applicationContext,
-                { FloatingBall.back() },
-                { FloatingBall.backToDiPlay(applicationContext) },
-            )
+            FloatingBall.show(applicationContext)
         } else {
             FloatingBall.hide()
         }
@@ -800,7 +792,7 @@ class CarPlayHostActivity : ComponentActivity() {
         displayScalePercent = AirPlayPersistence.loadDisplayScalePercent(this)
         displayScaleTenths = CarPlayDisplayScale.sanitize((displayScalePercent + 5) / 10)
         val languagePreference = AppLocale.preference(this)
-        if (realSdkInt() < 33 && languagePreference != languagePreferenceAtCreate) {
+        if (languagePreference != languagePreferenceAtCreate) {
             languagePreferenceAtCreate = languagePreference
             recreate()
             return
@@ -827,7 +819,7 @@ class CarPlayHostActivity : ComponentActivity() {
         videoView?.post {
             val view = videoView ?: return@post
             if (view.width > 0 && view.height > 0) {
-                scheduleDisplaySize(view.width, view.height)
+                hostDisplayLayout.scheduleDisplaySize(view.width, view.height)
             }
             // Refresh the picture when re-entering CarPlay so it does not sit on a black frame.
             sink?.refreshPicture(SCREEN_TYPE_MAIN)
@@ -836,6 +828,8 @@ class CarPlayHostActivity : ComponentActivity() {
     // Whether the running session's cluster stream was sized for a physical cluster display.
 
     // Hardware navigation belongs to the iPhone-rendered CarPlay UI, not Android View focus.
+    // Keep the public Activity key dispatch chain for keys the head unit does not consume.
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (AndroidTvInputMode.shouldUseKnobAsPrimaryInput(this) &&
             CarPlayRemoteKeys.dispatch(event, controller)) {
@@ -933,11 +927,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (!isFinishing && !isChangingConfigurations &&
             AirPlayPersistence.loadFloatingBallEnabled(this)
         ) {
-            FloatingBall.show(
-                applicationContext,
-                { FloatingBall.back() },
-                { FloatingBall.backToDiPlay(applicationContext) },
-            )
+            FloatingBall.show(applicationContext)
         }
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -948,16 +938,7 @@ class CarPlayHostActivity : ComponentActivity() {
         hostLogView.scrollLogsToBottom()
         videoView?.post {
             val view = videoView ?: return@post
-            scheduleDisplaySize(view.width, view.height)
-        }
-    }
-
-    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
-        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
-        applyFullscreenMode()
-        videoView?.post {
-            val view = videoView ?: return@post
-            scheduleDisplaySize(view.width, view.height)
+            hostDisplayLayout.scheduleDisplaySize(view.width, view.height)
         }
     }
 
@@ -967,7 +948,8 @@ class CarPlayHostActivity : ComponentActivity() {
         closeClusterScreen()
         GenericSwcBroadcast.stop(this)
         SwcCarPlayKeys.stop(this)
-        NaviClusterBroadcast.detach()
+        clusterGuidance?.close()
+        clusterGuidance = null
         notePicture(false)
         // Returning to the shell keeps the session. A destroy that is not sessionShutdown must
         // drop this Activity as owner so it cannot reconnect on a dead context.
@@ -986,7 +968,7 @@ class CarPlayHostActivity : ComponentActivity() {
         fallbackVideoView?.holder?.removeCallback(fallbackSurfaceCallback)
         homeMonitor?.stop()
         hostImmersion.clearBarGuard()
-        mainHandler.removeCallbacks(hostDisplayLayout.applyDisplaySizeRunnable)
+        sessionLifecycle.cancelPendingStart()
         mainHandler.removeCallbacks(hostLogView.expireOldLogLines)
         mainHandler.removeCallbacks(pollConfiguration)
         cancelReturnToShellFinish()
@@ -996,7 +978,6 @@ class CarPlayHostActivity : ComponentActivity() {
         fallbackVideoBounds = null
         sessionLog?.append("Activity destroyed")
         sessionLog?.close()
-        if (crashDiagnosticLog === sessionLog) crashDiagnosticLog = null
         if (ActiveSessionLog.current === sessionLog) ActiveSessionLog.current = null
         sessionLog = null
         // P2: drop any remaining posted callbacks/messages on the main handler as a final safety net.
@@ -1116,7 +1097,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val target = if (show) areas.sidePanel(portrait) else areas.indexFor(view.width, view.height, split, portrait)
         val sent = target != null && controller?.showViewArea(target) == true
         appendLog("Side panel ${if (show) "shown" else "hidden"}: view area $target sent=$sent")
-        if (!sent || target == null) return
+        if (!sent) return
         areas.use(target)
         sidePanelShown = show
         sidePanel?.visibility = if (show) View.VISIBLE else View.GONE
@@ -1154,40 +1135,36 @@ class CarPlayHostActivity : ComponentActivity() {
         } else decoderCanvasSupport(display)
 
     private fun decoderCanvasSupport(display: AirPlayDisplayConfig): CanvasSupport = try {
-        if (realSdkInt() < 21) {
+        if (!DecoderCapabilities.hasVideoCapabilities()) {
             // API 19 has no codec capability query. Stay on the panel's own canvas.
             CanvasSupport(false, "legacy_decoder_capabilities", "Keep the native screen canvas on Android 4.4")
         } else {
-        val mime = if (sessionHevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-        // Match MediaCodec.createDecoderByType's first suitable decoder; do not silently force
-        // an enlarged stream through a software decoder on a slower head unit.
-        val decoder = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull {
-            !it.isEncoder && it.supportedTypes.any { type -> type.equals(mime, ignoreCase = true) }
-        }
-        if (decoder == null) {
-            CanvasSupport(false, "no_decoder", "Decoder capability mime=$mime result=no_decoder")
-        } else {
-            val hardware = if (realSdkInt() >= 29) decoder.isHardwareAccelerated
-                else !decoder.name.startsWith("OMX.google.") && !decoder.name.startsWith("c2.android.")
-            val video = decoder.getCapabilitiesForType(mime).videoCapabilities
-            val sizeSupported = video?.isSizeSupported(display.widthPixels, display.heightPixels) == true
-            val rateSupported = sizeSupported && video?.areSizeAndRateSupported(
-                display.widthPixels, display.heightPixels, display.fps.toDouble()) == true
-            val reason = when {
-                !hardware -> "software_decoder"
-                sessionHevc && hevcSoftwareDecoderEnabled -> "software_hevc_selected"
-                video == null -> "no_video_capabilities"
-                !sizeSupported -> "canvas_dimensions_unsupported"
-                !rateSupported -> "frame_rate_unsupported"
-                else -> "supported"
+            val mime = if (sessionHevc) DecoderCapabilities.HEVC_MIME else DecoderCapabilities.AVC_MIME
+            // Match MediaCodec.createDecoderByType's first suitable decoder; do not silently force
+            // an enlarged stream through a software decoder on a slower head unit.
+            val decoder = DecoderCapabilities.decoders(mime).firstOrNull()
+            if (decoder == null) {
+                CanvasSupport(false, "no_decoder", "Decoder capability mime=$mime result=no_decoder")
+            } else {
+                val hardware = decoder.hardware
+                val video = decoder.videoCapabilities()
+                val sizeSupported = video?.isSizeSupported(display.widthPixels, display.heightPixels) == true
+                val rateSupported = sizeSupported && video?.areSizeAndRateSupported(
+                    display.widthPixels, display.heightPixels, display.fps.toDouble()) == true
+                val reason = when {
+                    !hardware -> "software_decoder"
+                    sessionHevc && hevcSoftwareDecoderEnabled -> "software_hevc_selected"
+                    video == null -> "no_video_capabilities"
+                    !sizeSupported -> "canvas_dimensions_unsupported"
+                    !rateSupported -> "frame_rate_unsupported"
+                    else -> "supported"
+                }
+                CanvasSupport(reason == "supported", reason,
+                    "Decoder capability codec=${decoder.name} mime=$mime hardware=$hardware " +
+                        "sizeSupported=$sizeSupported rateSupported=$rateSupported " +
+                        "${video?.describe() ?: "widths=null heights=null alignment=nullxnull fpsRange=null"} " +
+                        "result=$reason")
             }
-            CanvasSupport(reason == "supported", reason,
-                "Decoder capability codec=${decoder.name} mime=$mime hardware=$hardware " +
-                    "sizeSupported=$sizeSupported rateSupported=$rateSupported " +
-                    "widths=${video?.supportedWidths} heights=${video?.supportedHeights} " +
-                    "alignment=${video?.widthAlignment}x${video?.heightAlignment} " +
-                    "fpsRange=${video?.supportedFrameRates} result=$reason")
-        }
         }
     } catch (error: Exception) {
         CanvasSupport(false, "capability_query_${error.javaClass.simpleName}",
@@ -1422,7 +1399,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun refreshDisplaySizeAfterLayout() {
         videoView?.post {
             val view = videoView ?: return@post
-            scheduleDisplaySize(view.width, view.height)
+            hostDisplayLayout.scheduleDisplaySize(view.width, view.height)
         }
     }
 
@@ -1503,11 +1480,6 @@ class CarPlayHostActivity : ComponentActivity() {
         return File(filesDir, AUDIO_CAPTURE_DIRECTORY)
     }
 
-    private fun scheduleDisplaySize(width: Int, height: Int) = sessionScheduleDisplaySize(width, height)
-
-    internal fun sessionScheduleDisplaySize(width: Int, height: Int) =
-        hostDisplayLayout.scheduleDisplaySize(width, height)
-
     internal fun isMultiWindowActive(): Boolean {
         return false
     }
@@ -1558,8 +1530,7 @@ class CarPlayHostActivity : ComponentActivity() {
     internal fun launchHeadUnitApp(app: CarAppCatalog.App) {
         // Opening another app backgrounds Host; do not cover it with the centre-map card.
         try {
-            app.launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-            startActivity(app.launch)
+            startActivity(app.launchIntent())
         } catch (e: Exception) {
             appendLog("Could not launch ${app.label}: ${e.javaClass.simpleName}")
         }
@@ -1636,7 +1607,7 @@ class CarPlayHostActivity : ComponentActivity() {
         resetSidePanel()
         wirelessStartup.disconnected()
         wirelessStartup.bumpGeneration()
-        mainHandler.removeCallbacks(hostDisplayLayout.applyDisplaySizeRunnable)
+        sessionLifecycle.cancelPendingStart()
         val oldController = controller
         val oldSink = sink
         CarPlayMediaKeys.detach(oldController)
@@ -1729,7 +1700,7 @@ class CarPlayHostActivity : ComponentActivity() {
             val height = bottom - top
             updateVideoLayout(width, height)
             if (width != oldRight - oldLeft || height != oldBottom - oldTop) {
-                scheduleDisplaySize(width, height)
+                hostDisplayLayout.scheduleDisplaySize(width, height)
             }
         }
         root.addView(viewport, index, layoutParams)
@@ -2109,38 +2080,7 @@ class CarPlayHostActivity : ComponentActivity() {
             )
         }
         sessionLog = activeLog
-        crashDiagnosticLog = activeLog
         ActiveSessionLog.current = activeLog
-    }
-
-    /**
-     * Records uncaught exceptions into the diagnostic log before the process dies, so
-     * crash-class issues can be triaged from the exported report without adb. The previous
-     * default handler still runs, preserving the normal crash flow. See issue #106.
-     */
-    private fun installCrashDiagnostics() {
-        if (Thread.getDefaultUncaughtExceptionHandler() is DiPlayCrashHandler) return
-        val previous = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler(DiPlayCrashHandler(previous))
-    }
-
-    private class DiPlayCrashHandler(
-        private val next: Thread.UncaughtExceptionHandler?,
-    ) : Thread.UncaughtExceptionHandler {
-        private val reported = AtomicBoolean(false)
-
-        override fun uncaughtException(thread: Thread, error: Throwable) {
-            if (reported.compareAndSet(false, true)) {
-                runCatching {
-                    val trace = error.safeStackTrace().lineSequence().take(40).joinToString("\n")
-                    crashDiagnosticLog?.append(
-                        "FATAL thread=${thread.name} " +
-                            "${error.javaClass.name}: ${error.message}\n$trace",
-                    )
-                }
-            }
-            runCatching { next?.uncaughtException(thread, error) }
-        }
     }
 
     internal fun syncFullscreenChrome() = applyFullscreenMode()
@@ -2173,12 +2113,6 @@ class CarPlayHostActivity : ComponentActivity() {
         const val CONTROLLER_CLOSE_TIMEOUT_MILLIS = 4_000L
         const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
-        /**
-         * Process-global target for [DiPlayCrashHandler]. Kept off the activity instance so the
-         * default uncaught-exception handler never retains a destroyed activity. See issue #106.
-         */
-        @Volatile
-        private var crashDiagnosticLog: SessionLogFile? = null
         const val PROTOCOL_TRACE_PREFIX = "TRACE "
         const val SETTINGS_SWIPE_DISTANCE_DP = 40
         const val SETTINGS_SWIPE_DIRECTION_RATIO = 1.05f

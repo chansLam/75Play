@@ -149,7 +149,7 @@ object SwcCarPlayKeys {
     /** Enables key-test interception and starts mapping wheel keys. Call from onStart. */
     fun start(activity: Activity, controller: () -> CarPlayController?) {
         if (receiver != null) return
-        HeadUnitVolume.attachDebug(activity.applicationContext)
+        HeadUnitVolume.attach(activity)
         runCatching {
             Settings.System.putInt(activity.contentResolver, KEY_TEST_SETTING, 1)
         }.onFailure { AppLog.w(TAG, "cannot enable key test mode", it) }

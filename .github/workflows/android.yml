@@ -18,6 +18,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
+          cache: gradle
 
       - uses: android-actions/setup-android@v3
         with:

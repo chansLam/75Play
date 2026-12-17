@@ -5,6 +5,9 @@ android {
     namespace = 'com.shihab.diplay.shared'
     compileSdk = 37
 
+    // Same fixed head-unit target as :mobile.
+    lint { disable 'ExpiredTargetSdkVersion' }
+
     buildFeatures {
         buildConfig true
     }

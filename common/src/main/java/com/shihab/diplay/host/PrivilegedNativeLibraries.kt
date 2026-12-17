@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.CRC32
 import java.util.zip.ZipFile
 
 /**
@@ -20,12 +21,12 @@ object PrivilegedNativeLibraries {
     fun libraryFileName(entryName: String): String? {
         if (!entryName.startsWith(ABI_PREFIX) || !entryName.endsWith(".so")) return null
         val name = entryName.substring(ABI_PREFIX.length)
-        if (name.isEmpty() || name.contains('/')) return null
+        if (name.isEmpty() || name.contains('/') || name.contains('\\') || name.contains(':')) return null
         return name
     }
 
     /**
-     * Copies armeabi-v7a libraries from [apk] into [destDir]. Existing files of the same length
+     * Copies armeabi-v7a libraries from [apk] into [destDir]. Existing files matching the entry size and CRC
      * are left in place. Returns how many libraries are present afterwards.
      */
     fun extractFromApk(apk: File, destDir: File): Int {
@@ -39,32 +40,54 @@ object PrivilegedNativeLibraries {
                 val entry = entries.nextElement()
                 val name = libraryFileName(entry.name) ?: continue
                 val target = File(destDir, name)
-                if (target.isFile && target.length() == entry.size) {
-                    count++
-                    continue
-                }
-                val tmp = File(destDir, "$name.tmp")
                 try {
-                    zip.getInputStream(entry).use { input ->
-                        FileOutputStream(tmp).use { output -> input.copyTo(output) }
-                    }
-                    if (target.exists() && !target.delete()) {
-                        tmp.delete()
+                    if (target.isFile && target.length() == entry.size && crc(target) == entry.crc) {
+                        count++
                         continue
                     }
-                    if (!tmp.renameTo(target)) {
-                        tmp.delete()
-                        continue
+                    val tmp = File.createTempFile("jni-", ".tmp", destDir)
+                    try {
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(tmp).use { output -> input.copyTo(output) }
+                        }
+                        if (tmp.length() != entry.size || crc(tmp) != entry.crc) continue
+                        // Android rename replaces the old file atomically. Never unlink it first.
+                        if (replaceLibrary(tmp, target)) count++
+                    } finally {
+                        if (tmp.exists()) tmp.delete()
                     }
-                    target.setReadable(true, false)
-                    count++
-                } catch (error: Throwable) {
-                    tmp.delete()
-                    Log.w(TAG, "failed to extract $name: ${error.message}")
+                } catch (error: Exception) {
+                    Log.w(TAG, "failed to extract $name: " + error.javaClass.simpleName)
                 }
             }
         }
         return count
+    }
+
+    private fun replaceLibrary(tmp: File, target: File): Boolean {
+        if (tmp.renameTo(target)) return true
+        // Filesystems without rename-over-existing need a reversible move.
+        if (!target.isFile) return false
+        val backup = File(tmp.path + ".old")
+        if (!target.renameTo(backup)) return false
+        if (tmp.renameTo(target)) {
+            backup.delete()
+            return true
+        }
+        if (!backup.renameTo(target)) Log.w(TAG, "could not restore " + target.name)
+        return false
+    }
+
+    // Detect stale or incomplete extractions. APK authenticity is handled by Android.
+    private fun crc(file: File): Long = file.inputStream().use { input ->
+        val checksum = CRC32()
+        val buffer = ByteArray(32 * 1024)
+        while (true) {
+            val bytes = input.read(buffer)
+            if (bytes < 0) break
+            checksum.update(buffer, 0, bytes)
+        }
+        checksum.value
     }
 
     /**

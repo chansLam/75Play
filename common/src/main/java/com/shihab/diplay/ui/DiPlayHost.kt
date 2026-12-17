@@ -5,6 +5,7 @@ package com.shihab.diplay.ui
  * owning Activity behavior.
  */
 interface DiPlayHost {
+    val preparation: com.shihab.diplay.connect.ConnectionPreparation
     fun dp(value: Int): Int
     fun getStr(resId: Int): String
     fun connect(wireless: Boolean = false)
@@ -58,7 +59,7 @@ interface DiPlayHost {
     /** 发起一次扫描。结果由系统 SCAN_RESULTS 广播送达，不在这里阻塞。 */
     fun requestWifiScan()
     fun scanWifiNetworks(callback: (List<WifiEntry>) -> Unit)
-    fun connectToWifi(ssid: String, passphrase: String): Boolean
+    fun connectToWifi(ssid: String, passphrase: String, current: () -> Boolean): Boolean
     /** SSID the head unit is currently connected to as station (blank if none). */
     fun currentWifiSsid(): String
     /** Currently connected Bluetooth device name (empty if none), read live at startup. */

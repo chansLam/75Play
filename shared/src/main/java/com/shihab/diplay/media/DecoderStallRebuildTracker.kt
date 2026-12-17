@@ -37,3 +37,25 @@ class DecoderStallRebuildTracker {
         const val REBUILD_AFTER_STALLS = 3
     }
 }
+
+/** Measure continuous input without output, excluding time spent on a still picture. */
+internal class PendingVideoOutput(private val stillGapNs: Long, private val stallNs: Long) {
+    var frames = 0
+        private set
+    private var firstNs = 0L
+    private var lastNs = 0L
+
+    fun queued(nowNs: Long) {
+        if (frames == 0 || nowNs - lastNs > stillGapNs) {
+            firstNs = nowNs
+            frames = 0
+        }
+        lastNs = nowNs
+        frames++
+    }
+
+    fun stalled(nowNs: Long): Boolean =
+        frames >= 2 && nowNs - lastNs <= stillGapNs && nowNs - firstNs >= stallNs
+
+    fun clear() { frames = 0 }
+}

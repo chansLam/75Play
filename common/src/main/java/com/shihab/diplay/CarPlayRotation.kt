@@ -2,9 +2,7 @@ package com.shihab.diplay
 
 import android.content.Context
 import android.media.MediaCodec
-import android.media.MediaCodecList
 import android.media.MediaFormat
-import com.shihab.diplay.compat.realSdkInt
 import com.shihab.diplay.util.AppLog
 
 /**
@@ -43,33 +41,26 @@ object CarPlayRotation {
         preferSoftwareHevcDecoder: Boolean = false,
         configures: (decoder: String, mime: String, side: Int) -> Boolean = ::configures,
     ): Int? {
-        if (realSdkInt() < 21) return null
+        if (!DecoderCapabilities.hasVideoCapabilities()) return null
         val limit = picture.maxSide?.let { minOf(it, longSide) } ?: longSide
-        val mime = if (hevc) MediaFormat.MIMETYPE_VIDEO_HEVC else MediaFormat.MIMETYPE_VIDEO_AVC
-        val decoders = runCatching {
-            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-                !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
-            }
-        }.getOrDefault(emptyList())
+        val mime = if (hevc) DecoderCapabilities.HEVC_MIME else DecoderCapabilities.AVC_MIME
+        val decoders = runCatching { DecoderCapabilities.decoders(mime) }.getOrDefault(emptyList())
         // Match AndroidMediaSink's explicit software-HEVC preference or default decoder. A later
         // software codec must not approve a canvas the default hardware decoder cannot configure.
-        val software = if (hevc && preferSoftwareHevcDecoder && realSdkInt() >= 29)
-            decoders.firstOrNull { it.isSoftwareOnly } else null
+        val software = if (hevc && preferSoftwareHevcDecoder)
+            decoders.firstOrNull { it.softwareOnly } else null
         val decoder = software ?: decoders.firstOrNull()
-        val hardware = decoder?.let {
-            if (realSdkInt() >= 29) it.isHardwareAccelerated
-            else !it.name.startsWith("OMX.google.") && !it.name.startsWith("c2.android.")
-        } == true
+        val hardware = decoder?.hardware == true
         val video = if (decoder != null && (hardware || software != null))
-            runCatching { decoder.getCapabilitiesForType(mime).videoCapabilities }.getOrNull() else null
+            runCatching { decoder.videoCapabilities() }.getOrNull() else null
         val alignedLimit = limit and 1.inv()
         var probed = false
         val side = (listOf(alignedLimit) + SIDES.filter { it < alignedLimit }).firstOrNull { candidate ->
             if (candidate < 2 || video == null || decoder == null) return@firstOrNull false
             if (runCatching { video.isSizeSupported(candidate, candidate) }.getOrDefault(false)) return@firstOrNull true
             // Qualcomm's AVC decoder lists 4096x2176 at most, yet decodes a 2560x2560 square.
-            val widths = video.supportedWidths.upper
-            val heights = video.supportedHeights.upper
+            val widths = video.maxWidth
+            val heights = video.maxHeight
             candidate <= maxOf(widths, heights) && candidate.toLong() * candidate <= widths.toLong() * heights &&
                 configures(decoder.name, mime, candidate).also { probed = it }
         }

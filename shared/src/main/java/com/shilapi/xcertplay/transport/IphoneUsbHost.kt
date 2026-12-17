@@ -207,11 +207,9 @@ class IphoneUsbHost(
         requireConfiguredDevice(device)
         // Diagnostics must never break the connect flow: every reflective/device access is guarded.
         val path = runCatching { device.deviceName }.getOrNull()
-        val configCount = runCatching { device.configurationCount }.getOrNull()
         diagnosticLog(
             "wired USB permission check path=$path " +
-                "hasPermission=${runCatching { usbManager.hasPermission(device) }.getOrNull()} " +
-                "configCount=$configCount",
+                "hasPermission=${runCatching { usbManager.hasPermission(device) }.getOrNull()}",
         )
         if (usbManager.hasPermission(device)) return PermissionRequest.AlreadyGranted(device)
         if (tryGrantDevicePermission(device) && usbManager.hasPermission(device)) {

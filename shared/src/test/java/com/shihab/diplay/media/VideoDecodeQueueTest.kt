@@ -5,6 +5,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoDecodeQueueTest {
+    @Test fun workerExitRecyclesFramesAndAcknowledgesBothQueuedAndLateDetaches() {
+        val queue = VideoDecodeQueue()
+        val before = SurfaceDetachRequest(Any(), false)
+        val after = SurfaceDetachRequest(Any(), false)
+        val first = VideoJob.Frame.obtain(ByteArray(16), 0, 0, 16)
+        val second = VideoJob.Frame.obtain(ByteArray(16), 0, 0, 16)
+        queue.offer(first)
+        queue.offer(VideoJob.DetachSurface(before))
+        assertNull(before.outcome)
+        queue.finish()
+        queue.offer(second)
+        queue.offer(VideoJob.DetachSurface(after))
+        queue.offer(VideoJob.RefreshPicture)
+        queue.finish()
+        assertEquals(DetachOutcome.RELEASED, before.outcome)
+        assertEquals(DetachOutcome.RELEASED, after.outcome)
+        assertEquals(0, first.nalus.size)
+        assertEquals(0, second.nalus.size)
+        assertEquals(0, queue.pendingFrameCount())
+        assertNull(queue.poll(0))
+    }
+
+
     @Test fun lostReferenceChainWaitsForSuccessfullyQueuedKeyframe() {
         val chain = VideoReferenceChain()
         val predicted = byteArrayOf(0, 0, 0, 1, 0x41, 1)

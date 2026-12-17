@@ -96,6 +96,21 @@ class AudioChannelPersistenceTest {
         }
     }
 
+    @Test fun malformedLegacyChannelIsIgnoredWhenAnExplicitChoiceExists() {
+        prefs.edit().putString("navigation_stream_type", "bad").apply()
+        AirPlayPersistence.saveNavigationAudioChannel(context, 0)
+        assertEquals(0, AirPlayPersistence.loadNavigationAudioChannel(context))
+        assertEquals("bad", prefs.getString("navigation_stream_type", null))
+    }
+
+    @Test fun malformedChannelsUseTheirOwnDefaults() {
+        prefs.edit().putString("media_audio_channel", "bad").putBoolean("call_audio_channel", true)
+            .putString("navigation_stream_type", "bad").apply()
+        assertEquals(3, AirPlayPersistence.loadMediaAudioChannel(context))
+        assertEquals(10, AirPlayPersistence.loadNavigationAudioChannel(context))
+        assertEquals(5, AirPlayPersistence.loadCallAudioChannel(context))
+    }
+
     @Test fun invalidLegacyChannelUsesAutomaticRouting() {
         AirPlayPersistence.saveNavigationStreamType(context, 21)
         assertEquals(0, AirPlayPersistence.loadNavigationAudioChannel(context))

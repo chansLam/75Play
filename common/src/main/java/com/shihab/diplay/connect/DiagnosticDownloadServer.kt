@@ -9,6 +9,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.Socket
 import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,6 +26,7 @@ internal class DiagnosticDownloadServer private constructor(
     private val onDownloaded: () -> Unit,
 ) {
     @Volatile private var closed = false
+    @Volatile private var activeClient: Socket? = null
     private val downloadCompleted = AtomicBoolean(false)
 
     init {
@@ -36,6 +38,8 @@ internal class DiagnosticDownloadServer private constructor(
                     break
                 }
                 try {
+                    activeClient = client
+                    if (closed) break
                     client.soTimeout = 4_000
                     val request = readHead(client.getInputStream())
                     val reply = diagnosticHttpReply(request, body, fileName, token)
@@ -50,6 +54,7 @@ internal class DiagnosticDownloadServer private constructor(
                 } catch (_: IOException) {
                 } finally {
                     runCatching { client.close() }
+                    activeClient = null
                 }
             }
         }, "diplay-report-http").apply { isDaemon = true; start() }
@@ -70,6 +75,7 @@ internal class DiagnosticDownloadServer private constructor(
         if (closed) return
         closed = true
         runCatching { socket.close() }
+        runCatching { activeClient?.close() }
     }
 
     companion object {
@@ -84,24 +90,24 @@ internal class DiagnosticDownloadServer private constructor(
         ): DiagnosticDownloadServer? {
             val host = advertise ?: selectLanIpv4(localIpv4())?.hostAddress ?: return null
             val token = token()
-            val socket = bind()
+            val socket = bind(InetAddress.getByName(host))
             val port = socket.localPort
             return DiagnosticDownloadServer(socket, body, fileName, token, "http://$host:$port/d/$token", onDownloaded)
         }
 
-        private fun bind(): ServerSocket {
+        private fun bind(address: InetAddress): ServerSocket {
             val preferred = ServerSocket()
             try {
-                preferred.bind(InetSocketAddress(PREFERRED_PORT))
+                preferred.bind(InetSocketAddress(address, PREFERRED_PORT))
                 return preferred
             } catch (_: IOException) {
                 runCatching { preferred.close() }
             }
-            return ServerSocket(0)
+            return ServerSocket(0, 1, address)
         }
 
         private fun token(): String {
-            val bytes = ByteArray(8)
+            val bytes = ByteArray(16)
             SecureRandom().nextBytes(bytes)
             return bytes.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
         }

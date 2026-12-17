@@ -42,8 +42,6 @@ internal class SharedUsbDeviceConnection private constructor(
     override fun releaseInterface(usbInterface: android.hardware.usb.UsbInterface): Boolean =
         connection.releaseInterface(usbInterface)
 
-    override fun setInterface(usbInterface: android.hardware.usb.UsbInterface): Boolean =
-        connection.setInterface(usbInterface)
 
     override fun queue(request: UsbRequest, buffer: ByteBuffer): Boolean {
         completions.register(request)

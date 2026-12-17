@@ -2,8 +2,7 @@ package com.shihab.diplay
 import com.shihab.diplay.host.HomeScreenMonitor
 
 import android.content.Context
-import android.provider.Settings
-import com.shihab.diplay.compat.realSdkInt
+import android.content.pm.PackageManager
 import com.shihab.diplay.adb.AdbKeys
 import com.shihab.diplay.adb.LocalAdb
 import java.io.Closeable
@@ -19,7 +18,7 @@ internal object HeadUnitPermissionSetup {
         fun granted(context: Context): Boolean = runCatching {
             when (this) {
                 USAGE -> HomeScreenMonitor.hasAccess(context)
-                OVERLAY -> realSdkInt() < 23 || Settings.canDrawOverlays(context)
+                OVERLAY -> context.checkCallingOrSelfPermission(android.Manifest.permission.SYSTEM_ALERT_WINDOW) == PackageManager.PERMISSION_GRANTED
             }
         }.getOrDefault(false)
     }

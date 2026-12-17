@@ -110,7 +110,7 @@ public enum DNSRecordClass {
      */
     public static DNSRecordClass classForName(String name) {
         if (name != null) {
-            String lowerCaseName = name.toLowerCase();
+            String lowerCaseName = name.toLowerCase(java.util.Locale.ROOT);
             for (DNSRecordClass recordClass : DNSRecordClass.values()) {
                 if (recordClass.externalName.equals(lowerCaseName)) return recordClass;
             }

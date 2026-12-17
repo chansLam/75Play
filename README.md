@@ -6,7 +6,9 @@
 
 > 独立实现，**非** Apple 认证，与 Apple / 长安无隶属关系。请在安全停车后操作。
 >
-> 基于 [DiPlay-Legacy-Android](https://github.com/programmerguohuajing/DiPlay-Legacy-Android) 修改优化。当前 **v2.0.6-beta**，见 [CHANGELOG](CHANGELOG.md)。应用内更新不推送测试版。
+> 基于 [DiPlay-Legacy-Android](https://github.com/programmerguohuajing/DiPlay-Legacy-Android) 修改优化。当前版本为 **v2.0.6 正式版**。
+
+本次更新改进了从主页返回 CarPlay 时的画面恢复，减少了静止画面恢复更新时的误判，并优化了 USB 数据传输和日志写入。详见[更新日志](CHANGELOG.md#206)。
 
 [下载 APK](https://github.com/chansLam/75Play/releases) · [项目主页](https://chansLam.github.io/75Play/) · [English](README.en.md)
 

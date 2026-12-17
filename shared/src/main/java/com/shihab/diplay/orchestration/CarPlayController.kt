@@ -194,13 +194,12 @@ class CarPlayController(
     @Volatile private var wiredIphoneHost: com.shilapi.xcertplay.transport.IphoneUsbHost? = null
     private val wiredAborted = AtomicBoolean(false)
     private val wiredGeneration = AtomicInteger(0)
-    private val wiredTcpArrived = AtomicBoolean(false)
+    private val wiredBridgeLock = Any()
     private val wiredPermissionPollGeneration = AtomicInteger(0)
     @Volatile private var wiredUsbSession: com.shilapi.xcertplay.transport.Iap2UsbSession? = null
     @Volatile private var wiredNcm: com.shilapi.xcertplay.transport.NcmUsbBridge? = null
     @Volatile private var wiredLwip: com.shilapi.xcertplay.network.LwipNcmBridge? = null
-    @Volatile private var wiredAirPlayServer: java.net.ServerSocket? = null
-    @Volatile private var wiredAirPlaySession: AirPlaySession? = null
+    @Volatile private var wiredAirPlayServer: WiredAirPlayServer<AirPlaySession>? = null
     private val wiredHostId = java.util.UUID.randomUUID().toString().uppercase(java.util.Locale.US)
     private val wiredSystemBuid = java.util.UUID.randomUUID().toString().uppercase(java.util.Locale.US)
     @Volatile private var requestedDashboardUrl: String? = airPlayConfig.cluster?.initialUrl
@@ -301,6 +300,7 @@ class CarPlayController(
         }
 
         override fun onSessionEnded(session: AirPlaySession) {
+            wiredAirPlayServer?.detach(session)
             if (activeSession === session) {
                 activeSession = null
                 com.shihab.diplay.glance.CarPlayGlance.setConnected(false)
@@ -971,7 +971,6 @@ class CarPlayController(
             onDiagnostic = ::connectionDiagnostic,
         )
         wiredIphoneHost = host
-        wiredAborted.set(false)
         wiredGeneration.incrementAndGet()
         checkWiredIphoneAvailability()
     }
@@ -1174,10 +1173,19 @@ class CarPlayController(
         }
     }
 
+    // Publish only while this attempt still owns the controller. close() sets closed under the same lock.
+    private inline fun publishWiredResource(generation: Int, publish: () -> Unit): Boolean = synchronized(this) {
+        if (closed || wiredAborted.get() || generation != wiredGeneration.get()) return false
+        publish()
+        true
+    }
+
     private fun openWiredDataPaths(device: android.hardware.usb.UsbDevice) {
         val host = wiredIphoneHost ?: return
-        wiredAborted.set(false)
-        val generation = wiredGeneration.incrementAndGet()
+        val generation = synchronized(this) {
+            if (closed || wiredAborted.get()) return
+            wiredGeneration.incrementAndGet()
+        }
         debugLog("wired opening iPhone USB data paths")
         onStatus(CarPlayStatus.SelectingConfiguration)
         onStatus(CarPlayStatus.OpeningDataPaths)
@@ -1185,8 +1193,7 @@ class CarPlayController(
             when (result) {
                 is com.shilapi.xcertplay.transport.IphoneUsbHost.Iap2SessionResult.Connected -> {
                     val session = result.session
-                    wiredUsbSession = session
-                    if (closed || wiredAborted.get() || generation != wiredGeneration.get()) {
+                    if (!publishWiredResource(generation) { wiredUsbSession = session }) {
                         session.markAborted()
                         session.close()
                         return@openIap2UsbSessionAsync
@@ -1194,15 +1201,14 @@ class CarPlayController(
                     wiredChain(3, "iAP2 USB session opened (USBMUX fd ready)")
                     try {
                         val ncm = openWiredNcm(device.vendorId, session)
-                        wiredNcm = ncm
-                        if (closed || wiredAborted.get() || generation != wiredGeneration.get()) {
+                        if (!publishWiredResource(generation) { wiredNcm = ncm }) {
                             ncm.markAborted()
                             ncm.close()
                             session.markAborted()
                             session.close()
                             return@openIap2UsbSessionAsync
                         }
-                        runWiredStack(session, ncm)
+                        runWiredStack(session, ncm, generation)
                     } catch (error: Throwable) {
                         session.close()
                         if (!closed && !wiredAborted.get() && generation == wiredGeneration.get()) fail(error)
@@ -1264,7 +1270,7 @@ class CarPlayController(
             function = function,
             expectedConfiguration = configuration.id,
             vendorId = vendorId,
-            useAsyncRead = com.shilapi.xcertplay.compat.realSdkInt() >= 21,
+            useAsyncRead = false, // KitKat uses synchronous USB bulk reads.
             onDiagnostic = ::connectionDiagnostic,
         )
         debugLog("wired NCM bridge FRESH open identity=${System.identityHashCode(ncm)}")
@@ -1276,16 +1282,15 @@ class CarPlayController(
     private fun closeWiredResources() {
         // Mark first so blocking bulk/control calls unwind instead of wedging the teardown thread.
         wiredAborted.set(true)
-        closeBestEffort("wired AirPlay session") {
-            wiredAirPlaySession?.close()
+        // Wait for any in-flight bridge startup before releasing its USB interfaces.
+        val (server, bridge) = synchronized(wiredBridgeLock) {
+            val resources = wiredAirPlayServer to wiredLwip
+            wiredAirPlayServer = null
+            wiredLwip = null
+            resources
         }
-        wiredAirPlaySession = null
-        wiredAirPlayServer?.close()
-        wiredAirPlayServer = null
-        closeBestEffort("wired lwIP") {
-            wiredLwip?.close()
-        }
-        wiredLwip = null
+        closeBestEffort("wired AirPlay server") { server?.close() }
+        closeBestEffort("wired lwIP") { bridge?.close() }
         closeBestEffort("wired NCM") {
             wiredNcm?.markAborted()
             wiredNcm?.close()
@@ -1297,7 +1302,7 @@ class CarPlayController(
         }
         wiredUsbSession = null
         wiredIphoneHost = null
-        csm?.close()
+        closeBestEffort("wired CSM") { csm?.close() }
         csm = null
     }
 
@@ -1315,6 +1320,7 @@ class CarPlayController(
     private fun runWiredStack(
         usbSession: com.shilapi.xcertplay.transport.Iap2UsbSession,
         ncm: com.shilapi.xcertplay.transport.NcmUsbBridge,
+        generation: Int,
     ) {
         if (closed || wiredAborted.get()) return
         try {
@@ -1376,14 +1382,17 @@ class CarPlayController(
                 onTrace = ::debugLog,
                 onArtwork = ::onArtworkTransfer,
             )
-            this.csm = csm
+            if (!publishWiredResource(generation) { this.csm = csm }) {
+                closeBestEffort("late wired CSM") { csm.close() }
+                return
+            }
             wiredChain(9, "iAP2 CSM channel opened")
             debugLog("wired iAP2 CSM channel opened")
 
             val ncmHostMac = ncm.hostMac ?: config.hostMac
             if (closed || wiredAborted.get()) return
             debugLog("ncm using hostMac=${ncmHostMac.hexString()}")
-            val airPlayPort = startWiredAirPlayServer(ncm, ncmHostMac)
+            val airPlayPort = startWiredAirPlayServer(ncm, ncmHostMac) ?: return
             wiredChain(10, "loopback AirPlay listener attached")
             wiredChain(11, "NCM/lwIP transport attached (userspace)")
             val mfi = mfiSession?.client
@@ -1404,7 +1413,6 @@ class CarPlayController(
                     "location=${config.identification.locationInformationEnabled} " +
                     "vehicleStatus=${config.identification.vehicleStatusEnabled}",
             )
-            wiredTcpArrived.set(false)
             val result = com.shihab.diplay.transport.Iap2WiredControlClient(
                 csm,
                 com.shihab.diplay.mfi.Iap2MfiAuthenticationClient(mfi),
@@ -1425,10 +1433,9 @@ class CarPlayController(
                     debugLog("wired $message")
                     if (message == "iap2 tx=0x4301 carplay-start-session") {
                         wiredChain(14, "iAP2 StartSession (0x4301) sent; waiting for iPhone mDNS/TCP")
-                        if (wiredAirPlaySession == null) wiredTcpArrived.set(false)
                     }
                 },
-                airPlayTcpArrived = { wiredTcpArrived.get() },
+                airPlayTcpArrived = { wiredAirPlayServer?.tcpArrived == true },
                 airPlayDataRecent = { media.isDataRecent(WIRED_MEDIA_RECENT_MILLIS) },
             )
             if (shouldIgnoreWiredControlTerminal(closed, wiredAborted.get(), phase == Phase.WIRED)) {
@@ -1460,7 +1467,8 @@ class CarPlayController(
     private fun startWiredAirPlayServer(
         ncm: com.shilapi.xcertplay.transport.NcmUsbBridge,
         hostMac: ByteArray,
-    ): Int {
+    ): Int? = synchronized(wiredBridgeLock) {
+        if (closed || wiredAborted.get()) return null
         val lwip = com.shilapi.xcertplay.network.LwipNcmBridge(
             ncm = ncm,
             hostMac = hostMac,
@@ -1468,51 +1476,38 @@ class CarPlayController(
             onDebugLog = ::debugLog,
             onError = { fail(it) },
         )
-        lwip.start()
         wiredLwip = lwip
-        val server = java.net.ServerSocket()
-        server.reuseAddress = true
-        server.bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), airPlayConfig.port))
-        val port = server.localPort
-        lwip.registerPort(port, true)
-        wiredAirPlayServer = server
-        Thread({ wiredAirPlayAcceptLoop(server) }, "xcertplay-wired-airplay-accept").apply {
-            isDaemon = true
-            start()
-        }
-        debugLog("wired loopback AirPlay listener ready 127.0.0.1:$port")
-        return port
-    }
-
-    private fun wiredAirPlayAcceptLoop(server: java.net.ServerSocket) {
-        try {
-            while (!closed && !wiredAborted.get() && wiredAirPlayServer === server) {
-                val socket = server.accept()
-                socket.tcpNoDelay = true
-                socket.keepAlive = true
-                socket.setSoLinger(true, 0)
-                debugLog("wired AirPlay connection accepted from ${socket.remoteSocketAddress}")
-                val mfi = mfiSession?.client
-                val session = AirPlaySession(
+        lwip.start()
+        if (closed || wiredAborted.get()) return null
+        val server = WiredAirPlayServer(
+            createSession = { socket ->
+                AirPlaySession(
                     socket = socket,
                     config = airPlayConfig,
                     identity = identity,
                     pairings = pairings,
-                    mfi = mfi,
+                    mfi = mfiSession?.client,
                     listener = sessionListener,
                     media = media,
-                    registerPort = { port, isTcp -> wiredLwip?.registerPort(port, isTcp) },
-                    registerUdpUplink = { port -> wiredLwip?.registerUdpUplink(port) },
+                    registerPort = { port, isTcp ->
+                        synchronized(wiredBridgeLock) {
+                            if (!closed && wiredLwip === lwip) lwip.registerPort(port, isTcp)
+                        }
+                    },
+                    registerUdpUplink = { port ->
+                        synchronized(wiredBridgeLock) {
+                            if (!closed && wiredLwip === lwip) lwip.registerUdpUplink(port)
+                        }
+                    },
                 )
-                wiredAirPlaySession = session
-                wiredTcpArrived.set(true)
-                session.start()
-            }
-        } catch (error: Exception) {
-            if (!closed && !wiredAborted.get()) {
-                debugLog("wired AirPlay accept ended: ${error.javaClass.simpleName}: ${error.message}")
-            }
-        }
+            },
+            startSession = AirPlaySession::start,
+            logFailure = ::debugLog,
+        )
+        wiredAirPlayServer = server
+        val port = server.start(airPlayConfig.port) { lwip.registerPort(it, true) }
+        debugLog("wired loopback AirPlay listener ready 127.0.0.1:$port")
+        port
     }
 
     private fun ByteArray.hexString(): String = joinToString("") { "%02x".format(it) }
